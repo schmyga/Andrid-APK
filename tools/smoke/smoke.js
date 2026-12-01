@@ -4,8 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 
-const WWW = process.argv[2];
+const WWW = path.resolve(process.argv[2] || 'www'); // только абсолютный путь: от него строится file:// URL
 const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+console.log('node ' + process.version + ', www = ' + WWW);
 
 const calls = [];
 const log = [];
@@ -80,7 +81,13 @@ function check(name, cond, extra) {
 }
 
 (async () => {
-  await sleep(2500); // DOMContentLoaded → App.init → UI.init → ensureAddress
+  // ждём, пока jsdom загрузит скрипты и выполнится DOMContentLoaded → App.init → UI.init → ensureAddress
+  for (let i = 0; i < 100 && !(W.UI && W.Player); i++) await sleep(100);
+  if (!(W.UI && W.Player)) {
+    console.log('scripts: ' + Array.from(document.scripts).map((s) => s.src.split('/').slice(-2).join('/')).join(' '));
+    console.log('window.UI=' + typeof W.UI + ' window.Player=' + typeof W.Player + ' window.App=' + typeof W.App + ' AndrozonNative=' + typeof W.AndrozonNative);
+  }
+  await sleep(1500); // хуки адреса/меню ставятся на DOMContentLoaded
 
   const W = window;
   check('webapis.avplay заменён мостом', !!(W.webapis && W.webapis.avplay && W.webapis.avplay.open));
