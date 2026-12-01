@@ -82,10 +82,10 @@ function check(name, cond, extra) {
 
 (async () => {
   // ждём, пока jsdom загрузит скрипты и выполнится DOMContentLoaded → App.init → UI.init → ensureAddress
-  for (let i = 0; i < 100 && !(W.UI && W.Player); i++) await sleep(100);
-  if (!(W.UI && W.Player)) {
-    console.log('scripts: ' + Array.from(document.scripts).map((s) => s.src.split('/').slice(-2).join('/')).join(' '));
-    console.log('window.UI=' + typeof W.UI + ' window.Player=' + typeof W.Player + ' window.App=' + typeof W.App + ' AndrozonNative=' + typeof W.AndrozonNative);
+  for (let i = 0; i < 100 && !(window.UI && window.Player); i++) await sleep(100);
+  if (!(window.UI && window.Player)) {
+    console.log('scripts: ' + Array.from(window.document.scripts).map((s) => s.src.split('/').slice(-2).join('/')).join(' '));
+    console.log('window.UI=' + typeof window.UI + ' window.Player=' + typeof window.Player + ' window.App=' + typeof window.App + ' AndrozonNative=' + typeof window.AndrozonNative);
   }
   await sleep(1500); // хуки адреса/меню ставятся на DOMContentLoaded
 
