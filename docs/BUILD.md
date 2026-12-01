@@ -102,3 +102,13 @@ adb logcat | grep -E "AndrozonTV|AndrozonPlayer|chromium"   # логи прил�
 
 В debug-сборке включена отладка WebView: `chrome://inspect` в Chrome на компьютере
 при подключённом по USB устройстве — там видны консоль JS и сетевые запросы.
+
+## FFmpeg-декодеры
+
+Модуль `:ffmpeg` (см. `ffmpeg/README.md`) добавляет программные аудиодекодеры для форматов,
+которых нет в Android: MP2, AC3/E-AC3, DTS, TrueHD, FLAC/ALAC, Opus/Vorbis, AMR, PCM.
+Он подключается **только если** собран FFmpeg (`ffmpeg/src/main/jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a`),
+поэтому обычная сборка без NDK проходит без него. В CI FFmpeg n6.0 клонируется и собирается
+автоматически (шаг «FFmpeg-декодеры», результат кэшируется); если шаг не удался — APK собирается
+без этих декодеров, с предупреждением `::warning title=ffmpeg::` в аннотациях сборки.
+

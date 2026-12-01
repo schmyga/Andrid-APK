@@ -107,8 +107,11 @@ class NativePlayer(
     }
 
     /* Системные декодеры; если выбранный декодер не заводится на потоке — ExoPlayer
-       пробует следующий из списка (enableDecoderFallback). */
+       пробует следующий из списка (enableDecoderFallback). Когда в сборке есть модуль
+       :ffmpeg (ffmpeg/README.md), его программные декодеры — запасные для форматов,
+       которых нет в системе: MPEG audio L1/L2 (MP2), AC3/E-AC3, DTS, TrueHD, FLAC/ALAC… */
     private val renderersFactory = DefaultRenderersFactory(context)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         .setEnableDecoderFallback(true)
 
     private val loadControl = DefaultLoadControl.Builder()

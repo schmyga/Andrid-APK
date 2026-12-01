@@ -23,6 +23,7 @@ MAC/ID, те же Xtream / M3U / Media24, EPG, архив, видеотека, �
 │  PlayerView (Media3 SurfaceView)  ← видео под прозрачным веб-слоем, как AVPlay      │
 │    │                                                                              │
 │  NativePlayer  ExoPlayer + HLS/DASH/TS/MP4…  ── события ──▶ window.__azPlayerEvent  │
+│    └ запасные аудиодекодеры ffmpeg/ (MP2, AC3/E-AC3, DTS, TrueHD, FLAC…) — см. ffmpeg/ │
 │  AndroidBridge плеер · MAC/ID · exit · openUrl · keepScreenOn                       │
 │  DeviceAddress MAC eth0 → NetworkInterface → /sys → Wi-Fi (≤5); ID → ANDROID_ID     │
 │  KeyCodes      KEYCODE_PROG_RED … → Tizen 403/404/405/406 …                         │
@@ -57,6 +58,8 @@ tools/
   make_icons.py            иконки/баннеры/обложки магазинов из images/icon.png
   make_keystore.py         ключ подписи (PKCS12) без Java
   smoke/                   дымовой тест веб-слоя в jsdom (мост, MAC/ID, плеер, круглое меню)
+ffmpeg/                   модуль FFmpeg-декодеров (Media3 decoder_ffmpeg + сборка FFmpeg в CI)
+keystore/                 тестовый ключ подписи для CI без секретов (не для магазинов)
 docs/
   BUILD.md                 сборка (Android Studio, CLI, GitHub Actions) и подпись
   PUBLISHING.md            Google Play и RuStore по шагам, Data safety, возрастной рейтинг

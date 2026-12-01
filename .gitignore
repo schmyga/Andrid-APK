@@ -36,3 +36,7 @@ Thumbs.db
 # Node (tools/smoke ставит зависимости в свой node_modules/)
 node_modules/
 package-lock.json
+
+# FFmpeg: checkout исходников и собранные библиотеки внутри модуля (ffmpeg/README.md)
+ffmpeg/src/main/jni/ffmpeg/
+ffmpeg/.cxx/

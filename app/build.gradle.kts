@@ -93,6 +93,8 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.annotation)
+    // FFmpeg-декодеры — если модуль :ffmpeg подключён (см. settings.gradle.kts, ffmpeg/README.md)
+    if (findProject(":ffmpeg") != null) implementation(project(":ffmpeg"))
 
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
