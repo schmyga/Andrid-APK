@@ -91,6 +91,7 @@ kotlin {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.ktx)
+    implementation(libs.androidx.annotation)
 
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)

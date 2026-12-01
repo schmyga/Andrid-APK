@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity() {
         webView.isVerticalScrollBarEnabled = false
         webView.isHorizontalScrollBarEnabled = false
         webView.overScrollMode = View.OVER_SCROLL_NEVER
-        webView.isHapticScrollFeedbackEnabled = false
+        webView.setHapticScrollFeedbackEnabled(false)
         // контекстное меню WebView (выделение текста, «сохранить картинку») не нужно
         webView.setOnLongClickListener { true }
 
@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
 
     /** OK: короткое нажатие — Enter после отпускания, длинное — меню цветных кнопок. */
     private fun handleOkKey(event: KeyEvent): Boolean {
-        when (event.action) {
+        return when (event.action) {
             KeyEvent.ACTION_DOWN -> {
                 if (event.repeatCount == 0) {
                     okLongFired = false
@@ -185,16 +185,16 @@ class MainActivity : ComponentActivity() {
                     okLongPress = r
                     main.postDelayed(r, longPressTimeout())
                 }
-                return true
+                true
             }
             KeyEvent.ACTION_UP -> {
                 okLongPress?.let { main.removeCallbacks(it) }
                 okLongPress = null
                 if (!okLongFired && !event.isCanceled) injectKey(KeyCodes.ENTER)
                 okLongFired = false
-                return true
+                true
             }
-            else -> return true
+            else -> true
         }
     }
 
