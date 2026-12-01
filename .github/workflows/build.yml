@@ -17,13 +17,13 @@ name: build
 
 on:
   push:
-    branches: ["**", "!ci-logs"]
+    branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write   # нужно только для ветки ci-logs с логом неудачной сборки
+  contents: write   # нужно job'у release (создание GitHub Release с APK/AAB по тегу v*)
 
 jobs:
   build:
@@ -136,13 +136,6 @@ jobs:
             grep -nE "(^|[^a-zA-Z])e: |rror:|What went wrong|Caused by|FAILED|Exception|Unresolved|not found|Could not" gradle.log | head -30 | while IFS= read -r line; do
               printf '::error title=gradle::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
             done
-            # полный лог — в ветку ci-logs (исключена из триггеров), чтобы его можно было прочитать
-            # без доступа к хранилищу логов Actions
-            git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            cp gradle.log "$RUNNER_TEMP/gradle.log" && mkdir -p ci && cp gradle.log ci/last-build.log
-            git add -f ci/last-build.log
-            git commit -q -m "ci log $GITHUB_RUN_ID" || true
-            git push -q origin "HEAD:refs/heads/ci-logs" --force 2>&1 | tail -2 || true
             exit "$status"
           fi
           grep -E "^w: " gradle.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
@@ -157,3 +150,38 @@ jobs:
             app/build/outputs/apk/release/*.apk
             app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
+
+  # Релиз по тегу v*: GitHub Release с готовыми APK/AAB — постоянная ссылка для
+  # установки на телефон/приставку (артефакт Actions живёт 90 дней).
+  release:
+    name: GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AndrozonTV-android
+          path: out
+      - name: Создать релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGN_NOTE: ${{ secrets.AZ_KEYSTORE_B64 != '' && 'release подписан ключом разработчика' || 'release подписан DEBUG-ключом: для теста, не для магазинов' }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          VER="${TAG#v}"
+          ls -la out
+          {
+            echo "AndrozonTV $VER — Android (телефон и Android TV)."
+            echo
+            echo "* **app-release.apk** — устанавливать на телефон и приставку"
+            echo "* app-debug.apk — отладочная сборка (то же + логи)"
+            echo "* app-release.aab — bundle для Google Play"
+            echo
+            echo "Подпись: $SIGN_NOTE"
+            echo
+            echo "Передача MAC/ID провайдеру: экран ожидания → «MAC-адрес устройства». Цветные кнопки пульта: долгое нажатие OK / долгое касание экрана."
+          } > notes.md
+          gh release create "$TAG" out/*.apk out/*.aab --title "AndrozonTV $VER" --notes-file notes.md --latest

@@ -72,6 +72,13 @@ store/
 cd tools/smoke && npm install && npm test
 ```
 
+## Готовые APK
+
+Готовые сборки — на странице **Releases** (https://github.com/schmyga/Andrid-APK/releases):
+по тегу `v*` CI собирает APK/AAB и создаёт релиз с файлами. Для установки на телефон
+и приставку нужен `app-release.apk` (пока не заданы секреты `AZ_KEYSTORE_*` — подписан
+debug-ключом, только для теста).
+
 ## Сборка
 
 Нужны JDK 17 и Android SDK 35 (Android Studio — достаточно открыть папку).
