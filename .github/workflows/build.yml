@@ -96,14 +96,16 @@ jobs:
           fi
 
       # FFmpeg-декодеры (MP2 — стандарт в немецком кабельном ТВ, AC3/E-AC3/DTS/TrueHD — в фильмах,
-      # FLAC/ALAC/Opus/Vorbis/AMR/PCM): исходники Media3 1.5.1 лежат в ffmpeg/, сам FFmpeg (n6.0)
+      # FLAC/ALAC/Opus/Vorbis/AMR/PCM; программные H.264/HEVC — запасные для приставок без
+      # рабочих аппаратных декодеров): исходники Media3 1.5.1 лежат в ffmpeg/, сам FFmpeg (n6.0)
       # клонируется и собирается NDK из SDK. Шаг необязательный: если не собрался — APK без
-      # этих декодеров (модуль :ffmpeg тогда не подключается).
+      # этих декодеров (модуль :ffmpeg тогда не подключается). Так же устроен Smart IPTV
+      # (siptv.app): ExoPlayer/Media3 + media3-decoder-ffmpeg + RTSP/RTMP.
       - name: Кэш FFmpeg
         uses: actions/cache@v4
         with:
           path: ffmpeg/src/main/jni/ffmpeg/android-libs
-          key: ${{ runner.os }}-ffmpeg-n6.0-arm-${{ hashFiles('ffmpeg/src/main/jni/build_ffmpeg.sh', 'ffmpeg/src/main/jni/CMakeLists.txt') }}-v1
+          key: ${{ runner.os }}-ffmpeg-n6.0-arm-${{ hashFiles('ffmpeg/src/main/jni/build_ffmpeg.sh', 'ffmpeg/src/main/jni/CMakeLists.txt', '.github/workflows/build.yml') }}-v1
 
       - name: FFmpeg-декодеры (MP2, AC3/E-AC3, DTS, TrueHD, FLAC, ALAC, Opus, Vorbis, AMR, PCM)
         continue-on-error: true
@@ -125,7 +127,8 @@ jobs:
               echo "ffmpeg exit code: 0"
             else
               bash ffmpeg/src/main/jni/build_ffmpeg.sh "$GITHUB_WORKSPACE/ffmpeg/src/main" "$NDK" linux-x86_64 21 \
-                mp3 ac3 eac3 dca mlp truehd flac alac opus vorbis amrnb amrwb pcm_mulaw pcm_alac aac
+                mp3 ac3 eac3 dca mlp truehd flac alac opus vorbis amrnb amrwb pcm_mulaw pcm_alac aac \
+                h264 hevc
               echo "ffmpeg exit code: $?"
             fi
           } 2>&1 | tee ffmpeg-build.log

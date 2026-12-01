@@ -8,9 +8,9 @@ plugins {
 /**
  * Версия приложения. Одна нумерация с Tizen-виджетом (js/config.js → ANDROZON.version),
  * чтобы портал (update.php) корректно сравнивал версии обеих платформ.
- * versionCode = major*10000 + minor*100 + patch  (1.5.26 → 10526).
+ * versionCode = major*10000 + minor*100 + patch  (1.5.27 → 10527).
  */
-val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.26"
+val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.27"
 val appVersionCode: Int = run {
     val parts = appVersionName.split('.').map { it.trim().toIntOrNull() ?: 0 }
     val major = parts.getOrElse(0) { 1 }
@@ -99,5 +99,9 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.exoplayer.dash)
+    // RTSP-потоки и RTMP-источник: DefaultMediaSourceFactory/DefaultDataSource подхватывают
+    // их сами, модули просто должны быть в classpath (как у Smart IPTV)
+    implementation(libs.media3.exoplayer.rtsp)
+    implementation(libs.media3.datasource.rtmp)
     implementation(libs.media3.ui)
 }

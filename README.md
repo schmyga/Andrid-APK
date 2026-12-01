@@ -22,8 +22,8 @@ MAC/ID, те же Xtream / M3U / Media24, EPG, архив, видеотека, �
 │    │  window.AndrozonNative (JavascriptInterface)                                   │
 │  PlayerView (Media3 SurfaceView)  ← видео под прозрачным веб-слоем, как AVPlay      │
 │    │                                                                              │
-│  NativePlayer  ExoPlayer + HLS/DASH/TS/MP4…  ── события ──▶ window.__azPlayerEvent  │
-│    └ запасные аудиодекодеры ffmpeg/ (MP2, AC3/E-AC3, DTS, TrueHD, FLAC…) — см. ffmpeg/ │
+│  NativePlayer  ExoPlayer + HLS/DASH/RTSP/RTMP/TS/MP4… ─ события ─▶ __azPlayerEvent  │
+│    └ запасные декодеры ffmpeg/ (звук MP2/AC3/DTS/TrueHD/FLAC…, видео H.264/HEVC) — ffmpeg/ │
 │  AndroidBridge плеер · MAC/ID · exit · openUrl · keepScreenOn                       │
 │  DeviceAddress MAC eth0 → NetworkInterface → /sys → Wi-Fi (≤5); ID → ANDROID_ID     │
 │  KeyCodes      KEYCODE_PROG_RED … → Tizen 403/404/405/406 …                         │
