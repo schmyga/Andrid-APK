@@ -1,0 +1,548 @@
+/* AndrozonTV — слой адаптации к Android (телефон и ТВ-приставка).
+   Подключается ТОЛЬКО в Android-сборке (app/src/main/assets/www/index.html)
+   вместо $WEBAPIS/webapis/webapis.js. В браузере и на Tizen окно AndrozonNative
+   отсутствует — слой просто выключается, остальной код не замечает подмены.
+
+   Что делает:
+   1. Подменяет Tizen webapis.avplay / webapis.network / webapis.productinfo и
+      tizen.application мостом window.AndrozonNative (Kotlin: AndroidBridge +
+      NativePlayer на Media3/ExoPlayer). js/player.js и js/app.js работают без
+      изменений — ровно как на телевизоре: восстановление эфира, варианты
+      tracks-v1aN, дорожки, формат кадра, MAC/ID, опрос портала.
+   2. Ввод с пульта и экрана:
+      • window.__azKey(code) — клавиши, которые WebView сам не переводит в DOM
+        (цветные, INFO, MENU, PLAY/PAUSE, FF/RW, CH+/−, BACK) → синтетические
+        KeyboardEvent с Tizen-кодами для js/ui.js;
+      • window.__azLongPress() — долгое OK на пульте или долгое касание экрана →
+        круглое меню цветных кнопок: красная сверху, зелёная справа, жёлтая
+        снизу, синяя слева. Кнопка меню шлёт ту же клавишу, что и пульт;
+      • на телефоне касание во время просмотра = OK (панель/список каналов).
+   3. Экран не 16:9 (телефон 20:9, ТВ 21:9): интерфейс 1920×1080 вписывается и
+      центрируется, чёрные поля — по бокам.
+   4. Адрес устройства: на экране ожидания подписано «MAC-адрес устройства» или
+      «ID устройства», под основным — второй идентификатор, чтобы провайдер мог
+      внести любой из них.
+
+   ES5, без зависимостей. */
+(function () {
+    'use strict';
+
+    var B = window.AndrozonNative;
+    if (!B) return;
+
+    var U = window.U;
+
+    function T(key, vars) { return window.I18N ? window.I18N.t(key, vars) : key; }
+    function lang() { try { return (window.I18N && window.I18N.lang()) || 'en'; } catch (e) { return 'en'; } }
+    function pick(dict) { return dict[lang()] || dict.en; }
+
+    /* ================= платформа ================= */
+
+    var IS_TV = false;
+    try { IS_TV = !!B.isTv(); } catch (e) {}
+    try {
+        var v = B.appVersion();
+        if (v) window.ANDROZON.version = v;      // версия APK — она же «Сборка» в настройках
+        window.ANDROZON.platform = 'android';
+    } catch (e2) {}
+
+    /* ================= плеер: webapis.avplay поверх NativePlayer ================= */
+
+    var av = {
+        listener: null,
+        preparing: false,
+        prepOk: null,
+        prepErr: null,
+        url: ''
+    };
+
+    function jparse(s, def) {
+        try { return s ? JSON.parse(s) : def; } catch (e) { return def; }
+    }
+    function dropPrepare() {
+        av.preparing = false;
+        av.prepOk = null;
+        av.prepErr = null;
+    }
+
+    av.open = function (url) {
+        av.url = String(url || '');
+        dropPrepare();
+        B.playerOpen(av.url);
+    };
+    /* На Tizen prepareAsync зовёт один из колбэков; здесь NativePlayer сообщает
+       о готовности/ошибке событием 'prepared' / 'error' (см. __azPlayerEvent). */
+    av.prepareAsync = function (ok, err) {
+        av.prepOk = ok || null;
+        av.prepErr = err || null;
+        av.preparing = true;
+        B.playerPrepare();
+    };
+    av.play = function () { B.playerPlay(); B.keepScreenOn(true); };
+    av.pause = function () { B.playerPause(); };
+    av.stop = function () { dropPrepare(); av.listener = null; B.playerStop(); B.keepScreenOn(false); };
+    av.close = function () { dropPrepare(); av.listener = null; B.playerClose(); B.keepScreenOn(false); };
+    av.seekTo = function (ms) { B.playerSeek(Math.max(0, parseInt(ms, 10) || 0)); };
+    av.getCurrentTime = function () { return B.playerPosition() || 0; };
+    av.getDuration = function () { return B.playerDuration() || 0; };
+    av.getTotalTrackInfo = function () { return jparse(B.playerTotalTracks(), []); };
+    av.getCurrentStreamInfo = function () { return jparse(B.playerCurrentStreams(), []); };
+    av.getVideoSize = function () { return jparse(B.playerVideoSize(), { width: 0, height: 0 }); };
+    av.setSelectTrack = function (type, index) {
+        return !!B.playerSelectTrack(String(type), parseInt(index, 10) || 0);
+    };
+    av.setDisplayMethod = function (mode) { B.playerDisplayMethod(String(mode)); };
+    /* буферами и прямоугольником видео заведует ExoPlayer/PlayerView */
+    av.setDisplayRect = function () {};
+    av.setBufferingParam = function () {};
+    av.setTimeoutForBuffering = function () {};
+    av.setListener = function (l) { av.listener = l || null; };
+    av.jumpForward = function () {};
+    av.jumpBackward = function () {};
+
+    window.webapis = window.webapis || {};
+    window.webapis.avplay = av;
+
+    /* События плеера из Kotlin. Имена — как у AVPlay (onbufferingstart, …),
+       чтобы listener из js/player.js подошёл без изменений. */
+    window.__azPlayerEvent = function (name, value) {
+        try {
+            if (name === 'prepared') {
+                var ok = av.prepOk;
+                dropPrepare();
+                if (ok) ok();
+                return;
+            }
+            if (name === 'error') {
+                var err = { name: String(value || ''), message: String(value || '') };
+                if (av.preparing) {
+                    /* ошибка до готовности = ошибка prepareAsync, как на Tizen */
+                    var cb = av.prepErr;
+                    dropPrepare();
+                    if (cb) cb(err);
+                    return;
+                }
+                if (av.listener && av.listener.onerror) av.listener.onerror(err);
+                return;
+            }
+            var l = av.listener;
+            if (!l) return;
+            if (name === 'bufferingstart') { if (l.onbufferingstart) l.onbufferingstart(); }
+            else if (name === 'bufferingcomplete') { if (l.onbufferingcomplete) l.onbufferingcomplete(); }
+            else if (name === 'currentplaytime') { if (l.oncurrentplaytime) l.oncurrentplaytime(value || 0); }
+            else if (name === 'completed') { if (l.onstreamcompleted) l.onstreamcompleted(); }
+        } catch (e) {}
+    };
+
+    /* ================= адрес устройства: MAC / ID ================= */
+
+    var netListeners = [];
+
+    window.webapis.network = {
+        getMac: function () { return B.getMac() || ''; },
+        addNetworkStateChangeListener: function (cb) { netListeners.push(cb); return netListeners.length; },
+        removeNetworkStateChangeListener: function (id) {
+            if (id > 0 && id <= netListeners.length) netListeners[id - 1] = null;
+        }
+    };
+    window.webapis.productinfo = {
+        getDuid: function () { return B.getDeviceId() || ''; },
+        getModel: function () { return B.deviceModel() || ''; }
+    };
+
+    /* Сеть поднялась/сменилась после старта — js/app.js (watchNetwork) пробует MAC ещё раз */
+    window.__azNetworkChanged = function () {
+        for (var i = 0; i < netListeners.length; i++) {
+            try { if (netListeners[i]) netListeners[i](); } catch (e) {}
+        }
+    };
+
+    /* Ушли в фон: js/app.js делает то же по visibilitychange; здесь — надёжно,
+       до остановки JS-таймеров, чтобы в фоне не шёл звук. */
+    window.__azBackground = function () {
+        try {
+            var P = window.Player;
+            if (P && P.isActive() && !P.isPaused()) P.togglePause();
+        } catch (e) {}
+    };
+
+    /* ================= tizen.application (выход, открытие ссылок) ================= */
+
+    function ApplicationControl(operation, data) {
+        this.operation = operation;
+        this.data = data;
+        this.uri = typeof data === 'string' ? data : '';
+    }
+
+    window.tizen = {
+        application: {
+            ApplicationControl: ApplicationControl,
+            getCurrentApplication: function () {
+                return { exit: function () { B.exit(); } };
+            },
+            launchAppControl: function (ctrl, appId, success, fail) {
+                var url = ctrl && (ctrl.uri || (typeof ctrl.data === 'string' ? ctrl.data : ''));
+                try {
+                    if (url) { B.openUrl(url); if (success) success(); return; }
+                } catch (e) {}
+                if (fail) fail();
+            },
+            launch: function () {},
+            exit: function () { B.exit(); }
+        },
+        /* цветные клавиши на Android приходят через MainActivity.dispatchKeyEvent */
+        tvinputdevice: {
+            registerKey: function () {},
+            unregisterKey: function () {},
+            registerKeyBatch: function () {}
+        }
+        /* systeminfo намеренно нет: js/app.js проверяет его наличие и идёт мимо */
+    };
+
+    /* ================= клавиши ================= */
+
+    /* Tizen-коды → имена клавиш Tizen (KEY_BY_NAME в js/ui.js) */
+    var KEY_NAME = {
+        13: 'Enter', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown',
+        27: 'Escape', 8: 'Backspace',
+        10009: 'Escape', 10182: 'Exit', 457: 'Info', 458: 'Guide', 10135: 'Tools',
+        415: 'MediaPlay', 19: 'MediaPause', 10252: 'MediaPlayPause', 413: 'MediaStop',
+        417: 'MediaFastForward', 412: 'MediaRewind', 427: 'ChannelUp', 428: 'ChannelDown',
+        403: 'ColorF0Red', 404: 'ColorF1Green', 405: 'ColorF2Yellow', 406: 'ColorF3Blue'
+    };
+    var NAME_CODE = {};
+    (function () {
+        for (var k in KEY_NAME) if (Object.prototype.hasOwnProperty.call(KEY_NAME, k)) NAME_CODE[KEY_NAME[k]] = +k;
+    })();
+
+    function domCode(e) {
+        var code = e.keyCode || e.which || 0;
+        if (e.key && NAME_CODE[e.key] !== undefined) code = NAME_CODE[e.key];
+        return code;
+    }
+
+    /* Синтетическое нажатие: документ слушает keydown в capture (js/ui.js),
+       событие на document попадает и туда, и в наш window-capture раньше него. */
+    function fireKey(code) {
+        var name = KEY_NAME[code] || '';
+        var ev;
+        try {
+            ev = new KeyboardEvent('keydown', {
+                key: name, code: name, keyCode: code, which: code,
+                bubbles: true, cancelable: true
+            });
+        } catch (e) {
+            ev = document.createEvent('KeyboardEvent');
+            ev.initKeyboardEvent('keydown', true, true, window, name, 0, '', false, '', '', false, '');
+        }
+        /* страховка: часть сборок WebView игнорирует keyCode в конструкторе */
+        try {
+            if (ev.keyCode !== code) {
+                Object.defineProperty(ev, 'keyCode', { value: code });
+                Object.defineProperty(ev, 'which', { value: code });
+            }
+        } catch (e2) {}
+        document.dispatchEvent(ev);
+    }
+
+    /* ================= круглое меню цветных кнопок ================= */
+
+    var WHEEL = [
+        { code: 403, cls: 'red' },     /* вверх    — красная  (избранное / напоминание) */
+        { code: 404, cls: 'green' },   /* вправо   — зелёная  (аудио / программа) */
+        { code: 405, cls: 'yellow' },  /* вниз     — жёлтая   (формат кадра) */
+        { code: 406, cls: 'blue' }     /* влево    — синяя    (настройки) */
+    ];
+    var WHEEL_TEXT = {
+        ru: {
+            red: 'Избранное', green: 'Аудио', yellow: 'Формат', blue: 'Настройки',
+            close: 'OK / BACK — закрыть',
+            hint: 'Долгое нажатие OK или долгое касание экрана — цветные кнопки пульта'
+        },
+        de: {
+            red: 'Favoriten', green: 'Audio', yellow: 'Format', blue: 'Einstellungen',
+            close: 'OK / ZURÜCK – schließen',
+            hint: 'Langes OK oder langes Tippen auf den Bildschirm – Farbtasten der Fernbedienung'
+        },
+        en: {
+            red: 'Favorites', green: 'Audio', yellow: 'Aspect', blue: 'Settings',
+            close: 'OK / BACK — close',
+            hint: 'Long OK or long tap on the screen — remote color buttons'
+        }
+    };
+
+    var wheel = null, wheelDim = null, wheelOpen = false, wheelTimer = null;
+
+    function paintWheel() {
+        if (!wheel) return;
+        var t = pick(WHEEL_TEXT);
+        var btns = wheel.querySelectorAll('.az-wheel-btn');
+        for (var i = 0; i < btns.length; i++) {
+            var n = btns[i].querySelector('.az-wheel-name');
+            if (n) n.textContent = t[WHEEL[i].cls];
+        }
+        var c = wheel.querySelector('.az-wheel-center');
+        if (c) c.textContent = t.close;
+    }
+
+    function buildWheel() {
+        var root = document.getElementById('app') || document.body;
+
+        wheelDim = document.createElement('div');
+        wheelDim.id = 'az-wheel-dim';
+        wheelDim.className = 'hidden';
+        wheelDim.addEventListener('click', function () { closeWheel(); });
+        root.appendChild(wheelDim);
+
+        wheel = document.createElement('div');
+        wheel.id = 'az-wheel';
+        var disc = document.createElement('div');
+        disc.className = 'az-wheel-disc';
+        wheel.appendChild(disc);
+        for (var i = 0; i < WHEEL.length; i++) {
+            (function (seg) {
+                var b = document.createElement('div');
+                b.className = 'az-wheel-btn ' + seg.cls;
+                b.setAttribute('data-code', String(seg.code));
+                var dot = document.createElement('span');
+                dot.className = 'az-wheel-dot';
+                var nm = document.createElement('span');
+                nm.className = 'az-wheel-name';
+                b.appendChild(dot);
+                b.appendChild(nm);
+                b.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    pressWheel(seg.code);
+                });
+                wheel.appendChild(b);
+            })(WHEEL[i]);
+        }
+        var center = document.createElement('div');
+        center.className = 'az-wheel-center';
+        wheel.appendChild(center);
+        wheel.addEventListener('click', function (e) {
+            if (e.target === wheel || e.target === disc) closeWheel();
+        });
+        root.appendChild(wheel);
+        paintWheel();
+    }
+
+    function openWheel() {
+        if (wheelOpen) return;
+        if (!wheel) buildWheel();
+        wheelOpen = true;
+        wheelDim.classList.remove('hidden');
+        wheel.classList.add('show');
+        armWheel();
+    }
+
+    function closeWheel() {
+        if (!wheelOpen) return;
+        wheelOpen = false;
+        if (wheelTimer) { clearTimeout(wheelTimer); wheelTimer = null; }
+        if (wheel) wheel.classList.remove('show');
+        if (wheelDim) wheelDim.classList.add('hidden');
+    }
+
+    function armWheel() {
+        if (wheelTimer) clearTimeout(wheelTimer);
+        wheelTimer = setTimeout(closeWheel, 10000);
+    }
+
+    function pressWheel(code) {
+        closeWheel();
+        fireKey(code);
+    }
+
+    /* Долгое OK / долгое касание: открыть или закрыть меню */
+    window.__azLongPress = function () {
+        if (wheelOpen) closeWheel(); else openWheel();
+    };
+
+    /* Пока меню открыто, стрелки нажимают кнопки по расположению, OK/BACK
+       закрывают; слушаем на window в capture — раньше js/ui.js на document. */
+    window.addEventListener('keydown', function (e) {
+        if (!wheelOpen) return;
+        var code = domCode(e);
+        e.preventDefault();
+        e.stopPropagation();
+        if (code === 38) pressWheel(403);
+        else if (code === 39) pressWheel(404);
+        else if (code === 40) pressWheel(405);
+        else if (code === 37) pressWheel(406);
+        else if (code === 13 || code === 27 || code === 8 || code === 10009) closeWheel();
+        else { closeWheel(); fireKey(code); }
+    }, true);
+
+    /* Клавиши от MainActivity: цветные, INFO, MENU, медиа, BACK, Enter после
+       короткого OK */
+    window.__azKey = function (code) {
+        code = parseInt(code, 10) || 0;
+        if (!code) return;
+        fireKey(code);
+    };
+
+    /* Касание во время просмотра = OK: панель/список каналов поверх видео.
+       Когда поверх видео открыт список каналов или поддержка, касания уходят
+       элементам списка — здесь ничего не перехватываем. */
+    document.addEventListener('click', function (e) {
+        if (wheelOpen) return;
+        var st = window.UI && window.UI.state;
+        if (!st || !st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen) return;
+        var t = e.target;
+        if (t && t.closest && t.closest('button, a, input, .tile, .item, .sitem, .key, .langbtn, .exit-btn, .tab, .row, #az-wheel')) return;
+        fireKey(13);
+    }, false);
+
+    /* ================= адрес на экране ожидания ================= */
+
+    var ADDR = { mac: '', kind: 'mac', id: '' };
+    var ADDR_TEXT = {
+        ru: {
+            mac: 'MAC-адрес устройства', id: 'ID устройства',
+            alsoId: 'ID: {id}', noMac: 'MAC недоступен на этом устройстве — передайте провайдеру ID'
+        },
+        de: {
+            mac: 'MAC-Adresse des Geräts', id: 'Geräte-ID',
+            alsoId: 'ID: {id}', noMac: 'MAC auf diesem Gerät nicht verfügbar – geben Sie die ID an Ihren Anbieter weiter'
+        },
+        en: {
+            mac: 'Device MAC address', id: 'Device ID',
+            alsoId: 'ID: {id}', noMac: 'MAC is not available on this device — give the ID to your provider'
+        }
+    };
+
+    function paintAddress() {
+        var t = pick(ADDR_TEXT);
+        var label = document.getElementById('wait-mac-label');
+        var val = document.getElementById('wait-mac');
+        if (!label || !val) return;
+        var hasMac = ADDR.kind === 'mac' && !!ADDR.mac;
+        label.textContent = hasMac ? t.mac : t.id;
+        val.textContent = hasMac ? ADDR.mac : (ADDR.id || T('wait.macUnavailable'));
+        var card = val.parentNode;
+        var hint = document.getElementById('wait-hint');
+        if (!card || !hint) return;
+        var extra = document.getElementById('az-wait-extra');
+        if (!extra) {
+            extra = document.createElement('div');
+            extra.id = 'az-wait-extra';
+            extra.className = 'wait-hint az-extra';
+            card.insertBefore(extra, hint);
+        }
+        extra.textContent = hasMac ? (ADDR.id ? t.alsoId.replace('{id}', ADDR.id) : '') : t.noMac;
+    }
+
+    /* Диагностика под списком настроек: откуда взят MAC, ID, версия Android, модель.
+       Тот же смысл, что «ID и диагностика MAC» на Tizen: понять, почему на конкретном
+       устройстве MAC не отдаётся. */
+    function paintDiag() {
+        var list = document.getElementById('settings-list');
+        if (!list || !list.parentNode) return;
+        var d = document.getElementById('az-diag');
+        if (!d) {
+            d = document.createElement('div');
+            d.id = 'az-diag';
+            d.className = 'az-diag';
+            list.parentNode.insertBefore(d, list.nextSibling);
+        }
+        var parts = [];
+        var mac = '', src = '', id = '', sdk = '', model = '';
+        try { mac = B.getMac() || ''; src = B.macSource() || ''; } catch (e) {}
+        try { id = B.getDeviceId() || ''; } catch (e1) {}
+        try { sdk = String(B.androidVersion() || ''); model = B.deviceModel() || ''; } catch (e2) {}
+        parts.push(mac ? ('MAC: ' + mac + (src ? ' (' + src + ')' : '')) : 'MAC: —');
+        parts.push('ID: ' + (id ? 'ID-' + id : '—'));
+        if (sdk || model) parts.push('Android ' + sdk + (model ? ' · ' + model : ''));
+        d.textContent = parts.join('    ·    ');
+    }
+
+    /* UI (js/ui.js) появляется позже этого файла — перехватываем после загрузки */
+    function hookUi() {
+        var UI = window.UI;
+        if (!UI || UI.__azHooked) return;
+        UI.__azHooked = true;
+
+        var st = UI.state || {};
+        ADDR = { mac: st.macKind === 'mac' ? (st.mac || '') : '', kind: st.macKind || 'mac', id: st.deviceId || (st.macKind === 'id' ? st.mac : '') || '' };
+
+        if (UI.setMac) {
+            var origSet = UI.setMac;
+            UI.setMac = function (mac, kind, id) {
+                var r = origSet.apply(UI, arguments);
+                ADDR = {
+                    mac: kind === 'mac' ? (mac || '') : '',
+                    kind: kind || 'mac',
+                    id: id || (kind === 'id' ? mac : '') || ADDR.id
+                };
+                paintAddress();
+                return r;
+            };
+        }
+        if (UI.applyLang) {
+            var origLang = UI.applyLang;
+            UI.applyLang = function () {
+                var r = origLang.apply(UI, arguments);
+                paintAddress();
+                paintWheel();
+                paintDiag();
+                return r;
+            };
+        }
+        if (UI.openSettings) {
+            var origOpen = UI.openSettings;
+            UI.openSettings = function () {
+                var r = origOpen.apply(UI, arguments);
+                setTimeout(paintDiag, 0);
+                return r;
+            };
+        }
+        paintAddress();
+    }
+
+    /* ================= экран не 16:9: вписать и центрировать ================= */
+
+    function fitCentered() {
+        var app = document.getElementById('app');
+        if (!app) return;
+        var w = window.innerWidth || 1920;
+        var h = window.innerHeight || 1080;
+        var s = Math.min(w / 1920, h / 1080);
+        if (!(s > 0) || s >= 0.999) {
+            app.style.transform = '';
+            app.style.transformOrigin = '';
+            return;
+        }
+        var tx = Math.round((w - 1920 * s) / 2);
+        var ty = Math.round((h - 1080 * s) / 2);
+        app.style.transformOrigin = '0 0';
+        app.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + s.toFixed(4) + ')';
+    }
+
+    /* Подсказка про меню один раз — только на устройствах с касанием */
+    function maybeHint() {
+        if (IS_TV) return;
+        try {
+            if (U.storageGet('azHintWheel', false)) return;
+            U.storageSet('azHintWheel', true);
+        } catch (e) { return; }
+        setTimeout(function () {
+            try { if (window.UI && window.UI.toast) window.UI.toast(pick(WHEEL_TEXT).hint); } catch (e2) {}
+        }, 6000);
+    }
+
+    /* Регистрируем resize ПОСЛЕ js/ui.js (его fitScreen вызывается первым и
+       ставит scale от левого верхнего угла — мы затем центрируем). */
+    window.addEventListener('load', function () {
+        setTimeout(function () {
+            hookUi();
+            fitCentered();
+            window.addEventListener('resize', function () { setTimeout(fitCentered, 0); });
+            window.addEventListener('orientationchange', function () { setTimeout(fitCentered, 300); });
+            maybeHint();
+        }, 50);
+        setTimeout(fitCentered, 600);
+    });
+    /* если load уже не придёт (страница остановлена) — на всякий случай по таймеру */
+    setTimeout(function () { hookUi(); fitCentered(); }, 1500);
+})();

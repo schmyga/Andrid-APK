@@ -1,0 +1,33 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk.idsig
+*.aab
+*.apk
+!store/**/*.apk
+outputs/
+
+# Ключи подписи — никогда не коммитим
+*.jks
+*.keystore
+*.p12
+*.pepk
+keystore.properties
+secrets/
+
+# Python (вспомогательные скрипты)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ОС
+.DS_Store
+Thumbs.db

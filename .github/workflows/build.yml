@@ -1,0 +1,81 @@
+name: build
+
+# Сборка Android-приложения на GitHub: debug-APK (для теста на приставке/телефоне),
+# release-APK (RuStore, прямая установка) и release-AAB (Google Play).
+# Релиз подписывается ключом разработчика, если заданы секреты репозитория
+# (Settings → Secrets and variables → Actions):
+#   AZ_KEYSTORE_B64           — файл хранилища ключей (.p12/.jks) в base64
+#   AZ_KEYSTORE_TYPE          — pkcs12 (по умолчанию) или jks
+#   AZ_KEYSTORE_PASSWORD      — пароль хранилища
+#   AZ_KEYSTORE_ALIAS         — псевдоним ключа
+#   AZ_KEYSTORE_KEY_PASSWORD  — пароль ключа (если не задан — берётся пароль хранилища)
+# Без секретов release подписывается debug-ключом — годится только для теста.
+# Как создать ключ: docs/BUILD.md (tools/make_keystore.py или keytool).
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: APK + AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Gradle (wrapper)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ключ подписи из секретов
+        env:
+          KEYSTORE_B64: ${{ secrets.AZ_KEYSTORE_B64 }}
+          KEYSTORE_TYPE: ${{ secrets.AZ_KEYSTORE_TYPE }}
+          KEYSTORE_PASSWORD: ${{ secrets.AZ_KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.AZ_KEYSTORE_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.AZ_KEYSTORE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/androzon-keystore.p12"
+            {
+              echo "AZ_KEYSTORE_PATH=$RUNNER_TEMP/androzon-keystore.p12"
+              echo "AZ_KEYSTORE_TYPE=${KEYSTORE_TYPE:-pkcs12}"
+              echo "AZ_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "AZ_KEYSTORE_ALIAS=$KEYSTORE_ALIAS"
+              echo "AZ_KEYSTORE_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            } >> "$GITHUB_ENV"
+            echo "Релиз будет подписан ключом из секретов"
+          else
+            echo "::warning::Секреты AZ_KEYSTORE_* не заданы — release подписывается debug-ключом (только для теста)"
+          fi
+
+      - name: Сборка
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug assembleRelease bundleRelease
+
+      - name: Артефакты
+        uses: actions/upload-artifact@v4
+        with:
+          name: AndrozonTV-android
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
