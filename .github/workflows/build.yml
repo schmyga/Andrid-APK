@@ -88,8 +88,25 @@ jobs:
       - name: Веб-слой — дымовой тест (jsdom)
         run: |
           cd tools/smoke
-          npm install --no-audit --no-fund --silent
-          node smoke.js ../../app/src/main/assets/www
+          set +e
+          {
+            node --version
+            npm install --no-audit --no-fund 2>&1 | tail -5
+            node smoke.js ../../app/src/main/assets/www
+            echo "smoke exit code: $?"
+          } 2>&1 | tee smoke.log
+          code=$(grep -o 'smoke exit code: [0-9]*' smoke.log | tail -1 | awk '{print $4}')
+          code=${code:-1}
+          set -e
+          grep -E "^PASS |^FAIL |TEST CRASH|FAILURES|ALL PASSED|npm (ERR|WARN)|Error" smoke.log >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$code" -ne 0 ]; then
+            grep -nE "^FAIL |TEST CRASH|FAILURES|npm ERR|Error|error" smoke.log | head -30 | while IFS= read -r line; do
+              printf '::error title=smoke::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
+            done
+            tail -40 smoke.log >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
+          fi
+          echo "PASS: $(grep -c '^PASS ' smoke.log) проверок" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Сборка
         run: |
