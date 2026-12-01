@@ -137,7 +137,7 @@ def main() -> int:
     (RES / "drawable" / "ic_launcher_background.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
-        '    <gradient android:type="radialGradient" android:centerX="0.5" android:centerY="0.42"\n'
+        '    <gradient android:type="radial" android:centerX="0.5" android:centerY="0.42"\n'
         '        android:gradientRadius="70%p" android:startColor="#FF34302C" android:endColor="#FF12100E" />\n'
         '</shape>\n', encoding="utf-8")
 
