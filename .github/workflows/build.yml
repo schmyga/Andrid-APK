@@ -179,8 +179,8 @@ jobs:
             status=${PIPESTATUS[0]}
             [ "$status" -eq 0 ] && break
             # повторяем только при сетевых сбоях (classpath/загрузка), а не при ошибке компиляции
-            grep -qE "configuration ':classpath'|Could not (GET|HEAD|download|parse|resolve all artifacts)|timed out|Connection reset|Temporary failure|UnknownHost|Unexpected end of file| 50[234] |read timeout|Could not find (org\.jetbrains|com\.android)" gradle.log || break
-            sleep 20
+            grep -qE "configuration ':classpath'|Could not (GET|HEAD|download|parse|resolve all artifacts)|timed out|Connection reset|Temporary failure|UnknownHost|Unexpected end of file| (429|50[234]) |read timeout|Too Many Requests|Could not find (org\.jetbrains|com\.android)" gradle.log || break
+            sleep 30
           done
           set -e
           echo "## Gradle" >> "$GITHUB_STEP_SUMMARY"
