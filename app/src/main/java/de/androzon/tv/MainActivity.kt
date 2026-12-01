@@ -15,6 +15,7 @@ import android.view.ViewConfiguration
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -91,10 +92,17 @@ class MainActivity : ComponentActivity() {
     /* ---------------- WebView ---------------- */
 
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     private fun configureWebView() {
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
+            /* Tizen-виджету доступ к любым источникам даёт <access origin="*" subdomains="true"/>
+               в config.xml. Здесь то же самое: WebView добавляет к каждому запросу заголовок
+               X-Requested-With (имя пакета) и потому любой XHR получает CORS-preflight, а портал
+               и серверы провайдеров (M3U с Authorization, Xtream, XMLTV) его не разрешают —
+               телефон оставался на экране «нет связи с порталом». */
+            setAllowUniversalAccessFromFileURLs(true)
             useWideViewPort = true
             loadWithOverviewMode = true
             mediaPlaybackRequiresUserGesture = false
@@ -121,6 +129,25 @@ class MainActivity : ComponentActivity() {
         webView.setOnLongClickListener { true }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                /* CORS-preflight (OPTIONS), если веб-слой его всё же шлёт: серверы провайдеров
+                   OPTIONS не понимают — отвечаем сами, разрешая запрошенные заголовки. */
+                if (request.method.equals("OPTIONS", ignoreCase = true)) {
+                    val allow = request.requestHeaders["Access-Control-Request-Headers"] ?: "*"
+                    val headers = mapOf(
+                        "Access-Control-Allow-Origin" to "*",
+                        "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+                        "Access-Control-Allow-Headers" to allow,
+                        "Access-Control-Max-Age" to "86400"
+                    )
+                    return WebResourceResponse(
+                        "text/plain", "utf-8", 204, "No Content", headers,
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 val scheme = url.scheme?.lowercase() ?: ""

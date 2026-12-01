@@ -34,6 +34,11 @@ MAC/ID, те же Xtream / M3U / Media24, EPG, архив, видеотека, �
 работают без изменений — включая восстановление эфира, варианты `tracks-v1aN`,
 переключение дорожек, формат кадра, опрос портала, паузу/блокировку.
 
+Доступ к любым источникам (портал, M3U/Xtream провайдеров, XMLTV, постеры) в Tizen даёт
+`<access origin="*" subdomains="true"/>` из config.xml; здесь его заменяет
+`setAllowUniversalAccessFromFileURLs(true)` — иначе WebView шлёт CORS-preflight
+(из-за своего заголовка `X-Requested-With`), а серверы провайдеров OPTIONS не понимают.
+
 ## Структура
 
 ```
