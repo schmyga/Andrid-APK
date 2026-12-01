@@ -168,6 +168,7 @@ jobs:
       - name: Создать релиз
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}   # без checkout: gh иначе ищет репозиторий через git
           AZ_KEYSTORE_B64: ${{ secrets.AZ_KEYSTORE_B64 }}
         run: |
           TAG="$GITHUB_REF_NAME"
