@@ -1,0 +1,63 @@
+name: analyze-apk
+
+# Разбор чужого APK (манифест, разрешения, нативные библиотеки, SDK плеера, способ получения MAC).
+# Запускается при изменении файлов в tools/apk-analysis/ (URL — в tools/apk-analysis/url.txt).
+# Отчёт коммитится в ветку apk-analysis (не в основную ветку).
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["tools/apk-analysis/**", ".github/workflows/analyze-apk.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  analyze:
+    name: Анализ APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Скачать и разобрать
+        run: |
+          set -e
+          URL=$(grep -v '^#' tools/apk-analysis/url.txt | head -1)
+          mkdir -p /tmp/apk && cd /tmp/apk
+          curl -fsSL -o app.apk "$URL"
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          {
+            echo "# Анализ APK: $URL"
+            echo; echo "## Размер"; ls -la app.apk
+            echo; echo "## badging (aapt2)"; "$AAPT2" dump badging app.apk 2>&1 | sed 's/^/    /'
+            echo; echo "## Манифест (xmltree)"; "$AAPT2" dump xmltree --file AndroidManifest.xml app.apk 2>&1 | grep -vE "^\s+E: (sdk|versionName|versionCode|compileSdk|platformBuildVersion|package|minSdk|targetSdk)" | sed 's/^/    /' | head -400
+            echo; echo "## Файлы в APK"; unzip -l app.apk | awk '{print "    " $0}' | grep -vE "res/|\.png|\.webp|\.jpg" | head -300
+            echo; echo "## Нативные библиотеки"
+            unzip -o -q app.apk 'lib/*' -d x || true
+            for so in x/lib/*/*.so; do [ -f "$so" ] || continue; printf "    %8d KB  %s\n" $(( $(stat -c %s "$so") / 1024 )) "$so"; done
+            echo; echo "## Строки нативных библиотек (какой это плеер)"
+            for so in x/lib/arm64-v8a/*.so x/lib/armeabi-v7a/*.so; do
+              [ -f "$so" ] || continue
+              echo "    --- $so"
+              strings -n 6 "$so" | grep -iE "ffmpeg|libavcodec|ijkplayer|libvlc|ExoPlayer|Lavc|Lavf|n6\.|n4\.|n5\.|version [0-9]|MediaCodec| OMX\.|IJKMEDIA|ijk" | sort -u | head -25 | sed 's/^/      /'
+            done
+            echo; echo "## DEX: пакеты (первые 3 уровня)"
+            unzip -o -q app.apk 'classes*.dex' -d x || true
+            for d in x/classes*.dex; do strings -n 8 "$d"; done | grep -E "^L[a-z][a-z0-9_]+/[a-z][a-z0-9_]+/[a-z][a-z0-9_]+" | cut -d/ -f1-3 | sort | uniq -c | sort -rn | head -80 | sed 's/^/    /'
+            echo; echo "## DEX: MAC / сеть / плеер"
+            for d in x/classes*.dex; do strings -n 6 "$d"; done | grep -iE "getHardwareAddress|getMacAddress|wlan0|eth0|NetworkInterface|WifiInfo|SIOCGIFHWADDR|/sys/class/net|/proc/net/arp|ioctl|ExoPlayer|IjkMediaPlayer|LibVLC|org\.videolan|media3|androidx/media|AVPlayer|ffmpeg|setDataSource|SurfaceView|TextureView" | sort | uniq -c | sort -rn | head -60 | sed 's/^/    /'
+          } > report.md 2>&1 || true
+          wc -l report.md
+          head -c 200 report.md
+      - name: Отчёт → ветка apk-analysis
+        run: |
+          set -e
+          cp /tmp/apk/report.md ./apk-report.md || { echo "нет отчёта"; exit 1; }
+          git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan apk-analysis
+          git rm -rq --cached . 2>/dev/null || true
+          git add -f apk-report.md
+          git commit -q -m "Анализ APK $(date -u +%F)"
+          git push -q origin apk-analysis --force
+          echo "отчёт: ветка apk-analysis, файл apk-report.md ($(wc -l < apk-report.md) строк)"
