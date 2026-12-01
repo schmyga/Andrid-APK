@@ -112,7 +112,7 @@ jobs:
             git add -f ci/last-build.log
             git commit -q -m "ci log $GITHUB_RUN_ID" || true
             git push -q origin "HEAD:refs/heads/ci-logs" --force 2>&1 | tail -2 || true
-            exit "$status"."
+            exit "$status"
           fi
           grep -E "^w: " gradle.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
           ls -la app/build/outputs/apk/debug app/build/outputs/apk/release app/build/outputs/bundle/release >> "$GITHUB_STEP_SUMMARY"
