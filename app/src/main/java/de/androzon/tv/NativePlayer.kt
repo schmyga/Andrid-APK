@@ -91,7 +91,7 @@ class NativePlayer(
         DefaultDataSource.Factory(context, httpFactory)
     ) { dataSpec ->
         val headers = requestHeaders
-        if (headers.isEmpty()) dataSpec else dataSpec.buildUpon().setRequestHeaders(headers).build()
+        if (headers.isEmpty()) dataSpec else dataSpec.buildUpon().setHttpRequestHeaders(headers).build()
     }
 
     private val trackSelector = DefaultTrackSelector(context).apply {
@@ -232,7 +232,7 @@ class NativePlayer(
             if (ref.trackIndex >= group.length) return@post
             val params = player.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(trackType, false)
-                .setOverrideForType(trackType, TrackSelectionOverride(group.mediaTrackGroup, ref.trackIndex))
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, ref.trackIndex))
                 .build()
             player.trackSelectionParameters = params
         }
@@ -375,7 +375,6 @@ class NativePlayer(
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> "CONNECTION_FAILED"
 
             PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
-            PlaybackException.ERROR_CODE_IO_INVALID_CONTENT_TYPE,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
@@ -471,8 +470,7 @@ class NativePlayer(
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
-            PlaybackException.ERROR_CODE_IO_INVALID_CONTENT_TYPE
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
         )
     }
 }

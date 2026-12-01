@@ -117,7 +117,6 @@ class MainActivity : ComponentActivity() {
         webView.isVerticalScrollBarEnabled = false
         webView.isHorizontalScrollBarEnabled = false
         webView.overScrollMode = View.OVER_SCROLL_NEVER
-        webView.setHapticScrollFeedbackEnabled(false)
         // контекстное меню WebView (выделение текста, «сохранить картинку») не нужно
         webView.setOnLongClickListener { true }
 
