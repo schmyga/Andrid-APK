@@ -9,8 +9,8 @@ name: build
 #   AZ_KEYSTORE_PASSWORD      — пароль хранилища
 #   AZ_KEYSTORE_ALIAS         — псевдоним ключа
 #   AZ_KEYSTORE_KEY_PASSWORD  — пароль ключа (если не задан — берётся пароль хранилища)
-# Без секретов release подписывается debug-ключом — годится только для теста.
-# Как создать ключ: docs/BUILD.md (tools/make_keystore.py или keytool).
+# Без секретов release подписывается тестовым ключом keystore/androzon-test.p12 (см. keystore/README.md)
+# — годится только для теста. Как создать свой ключ: docs/BUILD.md (tools/make_keystore.py или keytool).
 #
 # Краткий отчёт о сборке (версии SDK, последние строки лога Gradle при ошибке)
 # пишется в Job Summary — его видно без скачивания логов.
@@ -80,9 +80,19 @@ jobs:
             echo "## Подпись" >> "$GITHUB_STEP_SUMMARY"
             echo "релиз подписан ключом из секретов репозитория" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::Секреты AZ_KEYSTORE_* не заданы — release подписывается debug-ключом (только для теста)"
+            # Секретов нет — подписываем ТЕСТОВЫМ ключом из репозитория (keystore/androzon-test.p12):
+            # подпись стабильна между сборками, поэтому обновление ставится поверх, а ID устройства
+            # (ANDROID_ID привязан к ключу подписи) не меняется. Для магазинов этот ключ не годится.
+            {
+              echo "AZ_KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore/androzon-test.p12"
+              echo "AZ_KEYSTORE_TYPE=pkcs12"
+              echo "AZ_KEYSTORE_PASSWORD=androzon-test"
+              echo "AZ_KEYSTORE_ALIAS=androzon-test"
+              echo "AZ_KEYSTORE_KEY_PASSWORD=androzon-test"
+            } >> "$GITHUB_ENV"
+            echo "::warning title=Подпись::Секреты AZ_KEYSTORE_* не заданы — release подписан ТЕСТОВЫМ ключом keystore/androzon-test.p12 (только для теста, не для магазинов)"
             echo "## Подпись" >> "$GITHUB_STEP_SUMMARY"
-            echo "⚠ секреты AZ_KEYSTORE_* не заданы — release подписан debug-ключом (только для теста)" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠ секреты AZ_KEYSTORE_* не заданы — release подписан **тестовым** ключом keystore/androzon-test.p12 (только для теста, не для магазинов)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Веб-слой — дымовой тест (jsdom)
@@ -174,7 +184,7 @@ jobs:
           TAG="$GITHUB_REF_NAME"
           VER="${TAG#v}"
           if [ -n "$AZ_KEYSTORE_B64" ]; then SIGN_NOTE="release подписан ключом разработчика"
-          else SIGN_NOTE="release подписан DEBUG-ключом — только для теста, не для магазинов"; fi
+          else SIGN_NOTE="release подписан ТЕСТОВЫМ ключом (keystore/androzon-test.p12) — только для теста, не для магазинов"; fi
           # download-artifact сохраняет структуру путей (apk/debug/…, apk/release/…, bundle/release/…)
           ls -laR out
           files=$(find out -type f \( -name '*.apk' -o -name '*.aab' \))

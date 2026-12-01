@@ -8,9 +8,9 @@ plugins {
 /**
  * Версия приложения. Одна нумерация с Tizen-виджетом (js/config.js → ANDROZON.version),
  * чтобы портал (update.php) корректно сравнивал версии обеих платформ.
- * versionCode = major*10000 + minor*100 + patch  (1.5.24 → 10524).
+ * versionCode = major*10000 + minor*100 + patch  (1.5.25 → 10525).
  */
-val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.24"
+val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.25"
 val appVersionCode: Int = run {
     val parts = appVersionName.split('.').map { it.trim().toIntOrNull() ?: 0 }
     val major = parts.getOrElse(0) { 1 }
@@ -37,7 +37,8 @@ android {
     //   AZ_KEYSTORE_PATH, AZ_KEYSTORE_TYPE (pkcs12|jks), AZ_KEYSTORE_PASSWORD,
     //   AZ_KEYSTORE_ALIAS, AZ_KEYSTORE_KEY_PASSWORD
     // Если переменных нет — релиз подписывается debug-ключом (годится для теста,
-    // но НЕ для Google Play / RuStore). См. docs/BUILD.md.
+    // но НЕ для Google Play / RuStore). CI без секретов подставляет тестовый ключ
+    // keystore/androzon-test.p12 (стабильная подпись между сборками). См. docs/BUILD.md.
     val storeKeystorePath = System.getenv("AZ_KEYSTORE_PATH")
     val hasStoreKey = !storeKeystorePath.isNullOrBlank() && file(storeKeystorePath).exists()
     if (hasStoreKey) {

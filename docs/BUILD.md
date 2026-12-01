@@ -13,8 +13,8 @@ SDK кладётся в `ANDROID_HOME` (Android Studio → SDK Manager, или `
 ./gradlew bundleRelease        # app/build/outputs/bundle/release/app-release.aab  — Google Play
 ```
 
-Версия берётся из `AZ_VERSION_NAME` (по умолчанию `1.5.24`, одна нумерация с Tizen-виджетом):
-`versionCode = major*10000 + minor*100 + patch` (1.5.24 → 10524).
+Версия берётся из `AZ_VERSION_NAME` (по умолчанию `1.5.25`, одна нумерация с Tizen-виджетом):
+`versionCode = major*10000 + minor*100 + patch` (1.5.25 → 10525).
 
 ```bash
 ./gradlew assembleRelease -PAZ_VERSION_NAME=1.5.24
@@ -32,7 +32,9 @@ Release-сборка подписывается ключом из перемен
 | `AZ_KEYSTORE_ALIAS`      | псевдоним ключа                                           |
 | `AZ_KEYSTORE_KEY_PASSWORD` | пароль ключа (если не задан — пароль хранилища)         |
 
-Если переменных нет, релиз подписывается debug-ключом — **такой файл нельзя публиковать**
+Если переменных нет, релиз подписывается debug-ключом (локально) или публичным тестовым
+ключом `keystore/androzon-test.p12` (в CI — чтобы подпись и ID устройства не менялись от сборки
+к сборке, см. `keystore/README.md`) — **такой файл нельзя публиковать**
 (в Google Play и RuStore принимается только файл, подписанный вашим ключом; обновления
 должны быть подписаны тем же ключом, что и первая версия).
 

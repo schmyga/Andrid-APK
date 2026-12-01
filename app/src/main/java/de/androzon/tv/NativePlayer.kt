@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -21,6 +22,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -99,8 +101,15 @@ class NativePlayer(
             buildUponParameters()
                 // Как на Tizen: при нескольких дорожках предпочитаем русскую
                 .setPreferredAudioLanguage(PREFERRED_AUDIO_LANGUAGE)
+                // субтитры из потока сами не включаем — на Tizen их без запроса тоже нет
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         )
     }
+
+    /* Системные декодеры; если выбранный декодер не заводится на потоке — ExoPlayer
+       пробует следующий из списка (enableDecoderFallback). */
+    private val renderersFactory = DefaultRenderersFactory(context)
+        .setEnableDecoderFallback(true)
 
     private val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
@@ -110,12 +119,22 @@ class NativePlayer(
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
-    val player: ExoPlayer = ExoPlayer.Builder(context)
+    val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setTrackSelector(trackSelector)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            /* audio focus: при звонке/другом плеере звук приглушается или ставится на паузу */
+            true
+        )
         .setLoadControl(loadControl)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setSeekBackIncrementMs(SEEK_STEP_MS)
         .setSeekForwardIncrementMs(SEEK_STEP_MS)
+        // во время воспроизведения не даём уснуть CPU и сети (телефон с погашенным экраном)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
     private val listener = object : Player.Listener {

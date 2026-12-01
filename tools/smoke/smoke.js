@@ -185,6 +185,47 @@ function check(name, cond, extra) {
   W.__azKey(10009);
   await sleep(30);
 
+  // --- сенсорный экран: касание строки канала = переход стрелками + OK ---
+  {
+    const S = W.UI.state;
+    const box = document.getElementById('items');
+    // минимальный список из 4 «каналов», чтобы ui.js сделал moveItem/activate
+    S.view = [{ id: 'c1', name: 'Канал 1' }, { id: 'c2', name: 'Канал 2' }, { id: 'c3', name: 'Канал 3' }, { id: 'c4', name: 'Канал 4' }];
+    S.tab = 'live'; S.cols = 1; S.itemIdx = 0; S.zone = 'items'; S.browseOver = false; S.playerOpen = false;
+    S.screen = 'browse'; S.movieOpen = false; S.detailOpen = false; S.epgOpen = false; S.searchOpen = false;
+    document.body.classList.remove('boot');
+    box.innerHTML = '';
+    for (let i = 0; i < 4; i++) { const r = document.createElement('div'); r.className = 'row'; r.setAttribute('data-i', String(i)); r.textContent = 'Канал ' + (i + 1); box.appendChild(r); }
+    const played = [];
+    const origPlay = W.App.playLive;
+    W.App.playLive = (it, view) => { played.push(it && it.id); };
+    box.children[2].click();   // касание третьей строки
+    W.App.playLive = origPlay;
+    check('касание строки канала → OK на нём (playLive(c3))', played.length === 1 && played[0] === 'c3', JSON.stringify(played));
+    check('фокус списка перешёл к нажатой строке (itemIdx=2)', S.itemIdx === 2, S.itemIdx);
+    const foc = box.querySelector('.focused');
+    check('рамка фокуса на третьей строке', !!foc && foc.getAttribute('data-i') === '2', foc && foc.getAttribute('data-i'));
+
+    // свайп вверх на 200px → DOWN ×4 (ограничен списком)
+    const before = S.itemIdx;
+    const mk = (type, x, y) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); return ev; };
+    document.dispatchEvent(mk('touchstart', 500, 800));
+    document.dispatchEvent(mk('touchmove', 500, 700));
+    document.dispatchEvent(mk('touchmove', 500, 600));
+    document.dispatchEvent(mk('touchend', 500, 600));
+    check('свайп вверх на 200px → фокус вниз (до конца списка)', S.itemIdx === 3 && before === 2, before + '→' + S.itemIdx);
+    // после свайпа click не должен срабатывать как OK
+    const played2 = [];
+    W.App.playLive = (it) => { played2.push(it && it.id); };
+    document.body.click();
+    check('после свайпа синтетический click не нажимает OK', played2.length === 0, JSON.stringify(played2));
+    // новое касание спустя мгновение — снова выбор
+    await sleep(450);
+    box.children[0].click();
+    W.App.playLive = origPlay;
+    check('после нового касания — снова выбор (itemIdx=0, playLive(c1))', S.itemIdx === 0 && played2[0] === 'c1', S.itemIdx + ' ' + JSON.stringify(played2));
+  }
+
   // --- выход ---
   W.App.exit();
   check('exit уходит в мост', calls.some((c) => c[0] === 'exit'));

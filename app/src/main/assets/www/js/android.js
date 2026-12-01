@@ -385,17 +385,153 @@
         fireKey(code);
     };
 
-    /* Касание во время просмотра = OK: панель/список каналов поверх видео.
-       Когда поверх видео открыт список каналов или поддержка, касания уходят
-       элементам списка — здесь ничего не перехватываем. */
+    /* ================= сенсорный экран телефона =================
+       Интерфейс рассчитан на пульт: фокус ходит стрелками, OK активирует.
+       На телефоне те же действия делаем жестами — ui.js не меняется:
+         • касание строки канала / плитки фильма — переход к элементу стрелками
+           (как пультом, с листанием страниц по 100) и нажатие OK; то же для
+           программы в EPG, сезона/серии в карточке, строк настроек;
+         • касание категории слева — переход к ней, фокус уходит в список;
+         • свайп — стрелки: вверх/вниз листают список, в сетке фильмов ещё
+           влево/вправо; при просмотре свайп вверх/вниз переключает канал;
+         • касание во время просмотра (видео без списка) — OK: список каналов;
+         • долгое касание — круглое меню цветных кнопок (см. выше). */
+    var SWIPE_STEP = 48;          // пикселей жеста на одно нажатие стрелки
+    var SWIPE_CLICK_MS = 400;     // click сразу после свайпа игнорируем
+    var touch = null, lastSwipeAt = 0;
+
+    /* вертикальные списки ui.js: массив узлов + индекс фокуса */
+    var LIST_PAIRS = [
+        ['epgFocusables', 'epgIdx'], ['detailRows', 'detailIdx'],
+        ['settingsRows', 'settingsIdx']
+    ];
+
+    function uiState() { return window.UI ? window.UI.state : null; }
+
+    /* стрелки, чтобы из cur попасть в target: список (cols = 1) или сетка */
+    function moveKeys(cur, target, cols) {
+        var keys = [], i, d;
+        if (!cols || cols <= 1) {
+            d = target - cur;
+            for (i = 0; i < Math.abs(d); i++) keys.push(d > 0 ? 40 : 38);
+            return keys;
+        }
+        var rows = Math.floor(target / cols) - Math.floor(cur / cols);
+        for (i = 0; i < Math.abs(rows); i++) keys.push(rows > 0 ? 40 : 38);
+        d = (target % cols) - (cur % cols);
+        for (i = 0; i < Math.abs(d); i++) keys.push(d > 0 ? 39 : 37);
+        return keys;
+    }
+
+    /* фокус стоит не в списке, а элемент уже текущий: «туда-обратно»,
+       чтобы ui.js перерисовал рамку (focusZone) */
+    function refocusKeys(idx, n, cols) {
+        if (idx + cols < n) return [40, 38];
+        if (idx - cols >= 0) return [38, 40];
+        if (cols > 1 && (idx % cols) + 1 < cols && idx + 1 < n) return [39, 37];
+        if (cols > 1 && idx % cols > 0 && idx - 1 >= 0) return [37, 39];
+        if (idx + 1 < n) return [40, 38];
+        if (idx - 1 >= 0) return [38, 40];
+        return [];
+    }
+
+    function pressKeys(keys) {
+        for (var i = 0; i < keys.length; i++) fireKey(keys[i]);
+    }
+
     document.addEventListener('click', function (e) {
         if (wheelOpen) return;
-        var st = window.UI && window.UI.state;
-        if (!st || !st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen) return;
+        if (Date.now() - lastSwipeAt < SWIPE_CLICK_MS) return;
+        var st = uiState();
+        if (!st) return;
         var t = e.target;
+
+        /* строка канала / плитка фильма (и результат поиска) в списке,
+           в том числе в списке поверх видео */
+        var node = t && t.closest ? t.closest('#items [data-i]') : null;
+        if (node) {
+            var idx = parseInt(node.getAttribute('data-i'), 10);
+            var n = (st.view && st.view.length) || 0;
+            if (!isNaN(idx) && idx >= 0 && idx < n) {
+                var cols = st.tab === 'live' ? 1 : (st.cols || 1);
+                var wasZone = st.zone;
+                st.zone = 'items';
+                var keys = moveKeys(st.itemIdx || 0, idx, cols);
+                if (!keys.length && wasZone !== 'items') keys = refocusKeys(idx, n, cols);
+                pressKeys(keys);
+                fireKey(13);
+            }
+            return;
+        }
+        /* категория в левой колонке: перейти к ней, фокус — в список */
+        node = t && t.closest ? t.closest('#cat-list [data-i]') : null;
+        if (node) {
+            var ci = parseInt(node.getAttribute('data-i'), 10);
+            if (!isNaN(ci)) {
+                st.zone = 'cats';
+                var d = ci - (st.catIdx || 0);
+                for (var k = 0; k < Math.abs(d); k++) fireKey(d > 0 ? 40 : 38);
+                fireKey(39);
+            }
+            return;
+        }
+        /* прочие вертикальные списки (программа, сезоны, настройки) */
+        if (t && t.closest) {
+            for (var p = 0; p < LIST_PAIRS.length; p++) {
+                var arr = st[LIST_PAIRS[p][0]];
+                if (!arr || !arr.length) continue;
+                var pos = -1;
+                for (var a = 0; a < arr.length; a++) {
+                    if (arr[a] === t || (arr[a] && arr[a].node === t) ||
+                        (arr[a] && arr[a].node && arr[a].node.contains && arr[a].node.contains(t)) ||
+                        (arr[a] && arr[a].contains && arr[a].contains(t))) { pos = a; break; }
+                }
+                if (pos < 0) continue;
+                var dd = pos - (st[LIST_PAIRS[p][1]] || 0);
+                for (var b = 0; b < Math.abs(dd); b++) fireKey(dd > 0 ? 40 : 38);
+                fireKey(13);
+                return;
+            }
+        }
+        /* во время просмотра (видео без списка): касание = OK — список каналов */
+        if (!st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen) return;
         if (t && t.closest && t.closest('button, a, input, .tile, .item, .sitem, .key, .langbtn, .exit-btn, .tab, .row, #az-wheel')) return;
         fireKey(13);
     }, false);
+
+    /* свайп → стрелки: каждые SWIPE_STEP пикселей — одно нажатие */
+    document.addEventListener('touchstart', function (e) {
+        if (wheelOpen || !e.touches || e.touches.length !== 1) { touch = null; return; }
+        var t = e.touches[0];
+        touch = { x: t.clientX, y: t.clientY, lx: t.clientX, ly: t.clientY };
+    }, { passive: true });
+
+    document.addEventListener('touchmove', function (e) {
+        if (!touch || !e.touches || !e.touches.length) return;
+        var t = e.touches[0];
+        var dx = t.clientX - touch.lx, dy = t.clientY - touch.ly;
+        var adx = Math.abs(dx), ady = Math.abs(dy);
+        var steps;
+        if (ady >= SWIPE_STEP && ady >= adx) {
+            steps = Math.floor(ady / SWIPE_STEP);
+            for (var i = 0; i < steps; i++) fireKey(dy < 0 ? 40 : 38);   // палец вверх → фокус вниз
+            touch.ly += (dy > 0 ? 1 : -1) * steps * SWIPE_STEP;
+            touch.lx = t.clientX;
+            lastSwipeAt = Date.now();
+        } else if (adx >= SWIPE_STEP && adx > ady) {
+            var st = uiState();
+            if (st && st.playerOpen && !st.browseOver) { touch.lx = t.clientX; return; }  // в плеере горизонталь = перемотка, не мешаем
+            steps = Math.floor(adx / SWIPE_STEP);
+            for (var j = 0; j < steps; j++) fireKey(dx < 0 ? 39 : 37);  // палец влево → фокус вправо
+            touch.lx += (dx > 0 ? 1 : -1) * steps * SWIPE_STEP;
+            touch.ly = t.clientY;
+            lastSwipeAt = Date.now();
+        }
+        if (Date.now() - lastSwipeAt < 50 && e.cancelable) e.preventDefault();   // список листает ui.js, а не сам WebView
+    }, { passive: false });
+
+    document.addEventListener('touchend', function () { touch = null; }, { passive: true });
+    document.addEventListener('touchcancel', function () { touch = null; }, { passive: true });
 
     /* ================= адрес на экране ожидания ================= */
 
