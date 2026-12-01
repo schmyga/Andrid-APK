@@ -113,8 +113,16 @@ jobs:
           chmod +x gradlew
           # шаг запускается с bash -e -o pipefail: снимаем -e, чтобы обработать ошибку самому
           set +e
-          ./gradlew --no-daemon --console=plain assembleDebug assembleRelease bundleRelease 2>&1 | tee gradle.log
-          status=${PIPESTATUS[0]}
+          # сетевые сбои runner'а при загрузке зависимостей Gradle/Maven — повторяем до 3 раз
+          status=1
+          for attempt in 1 2 3; do
+            echo "=== попытка сборки $attempt ==="
+            ./gradlew --no-daemon --console=plain assembleDebug assembleRelease bundleRelease 2>&1 | tee gradle.log
+            status=${PIPESTATUS[0]}
+            [ "$status" -eq 0 ] && break
+            grep -qE "Could not (resolve|find|GET|parse|download|head)|timed out|Connection reset|Temporary failure|UnknownHost|Unexpected end of file| 50[234] |read timeout" gradle.log || break
+            sleep 20
+          done
           set -e
           echo "## Gradle" >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ]; then
