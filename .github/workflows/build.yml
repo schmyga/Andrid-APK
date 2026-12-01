@@ -17,13 +17,13 @@ name: build
 
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!ci-logs"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # нужно только для ветки ci-logs с логом неудачной сборки
 
 jobs:
   build:
@@ -99,11 +99,18 @@ jobs:
             echo "--- хвост лога ---" >> "$GITHUB_STEP_SUMMARY"
             tail -60 gradle.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            # те же строки — аннотациями шага: их видно через API (gh api .../annotations)
-            grep -nE "^e: |error:|Error:|What went wrong|Caused by|> Task .* FAILED" gradle.log | head -30 | while IFS= read -r line; do
+            # ошибки — аннотациями шага (видны через API без скачивания логов)
+            grep -nE "(^|[^a-zA-Z])e: |rror:|What went wrong|Caused by|FAILED|Exception|Unresolved|not found|Could not" gradle.log | head -30 | while IFS= read -r line; do
               printf '::error title=gradle::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
             done
-            exit "$status"
+            # полный лог — в ветку ci-logs (исключена из триггеров), чтобы его можно было прочитать
+            # без доступа к хранилищу логов Actions
+            git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            cp gradle.log "$RUNNER_TEMP/gradle.log" && mkdir -p ci && cp gradle.log ci/last-build.log
+            git add -f ci/last-build.log
+            git commit -q -m "ci log $GITHUB_RUN_ID" || true
+            git push -q origin "HEAD:refs/heads/ci-logs" --force 2>&1 | tail -2 || true
+            exit "$status"."
           fi
           grep -E "^w: " gradle.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
           ls -la app/build/outputs/apk/debug app/build/outputs/apk/release app/build/outputs/bundle/release >> "$GITHUB_STEP_SUMMARY"
