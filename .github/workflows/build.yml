@@ -88,9 +88,11 @@ jobs:
       - name: Сборка
         run: |
           chmod +x gradlew
-          set -o pipefail
+          # шаг запускается с bash -e -o pipefail: снимаем -e, чтобы обработать ошибку самому
+          set +e
           ./gradlew --no-daemon --console=plain assembleDebug assembleRelease bundleRelease 2>&1 | tee gradle.log
           status=${PIPESTATUS[0]}
+          set -e
           echo "## Gradle" >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" -ne 0 ]; then
             echo "**Сборка завершилась с ошибкой ($status).**" >> "$GITHUB_STEP_SUMMARY"
