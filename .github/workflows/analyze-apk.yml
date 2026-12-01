@@ -24,11 +24,18 @@ jobs:
           set -e
           URL=$(grep -v '^#' tools/apk-analysis/url.txt | head -1)
           mkdir -p /tmp/apk && cd /tmp/apk
-          curl -fsSL -o app.apk "$URL"
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
           {
             echo "# Анализ APK: $URL"
+            echo; echo "## Загрузка"
+            UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            curl -sS -L -A "$UA" -e "https://siptv.app/" -D headers.txt -o app.apk "$URL" || echo "curl exit: $?"
+            grep -iE "^HTTP/|^location|^content-type|^content-length" headers.txt | sed 's/^/    /'
+            ls -la app.apk | sed 's/^/    /'
+            if ! unzip -tq app.apk >/dev/null 2>&1; then
+              echo "    ФАЙЛ НЕ APK (или не скачался) — первые байты:"; head -c 300 app.apk | strings -n 4 | head -5 | sed 's/^/      /'
+            fi
             echo; echo "## Размер"; ls -la app.apk
             echo; echo "## badging (aapt2)"; "$AAPT2" dump badging app.apk 2>&1 | sed 's/^/    /'
             echo; echo "## Манифест (xmltree)"; "$AAPT2" dump xmltree --file AndroidManifest.xml app.apk 2>&1 | grep -vE "^\s+E: (sdk|versionName|versionCode|compileSdk|platformBuildVersion|package|minSdk|targetSdk)" | sed 's/^/    /' | head -400
