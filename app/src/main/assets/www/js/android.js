@@ -30,8 +30,6 @@
     var B = window.AndrozonNative;
     if (!B) return;
 
-    var U = window.U;
-
     function T(key, vars) { return window.I18N ? window.I18N.t(key, vars) : key; }
     function lang() { try { return (window.I18N && window.I18N.lang()) || 'en'; } catch (e) { return 'en'; } }
     function pick(dict) { return dict[lang()] || dict.en; }
@@ -40,11 +38,16 @@
 
     var IS_TV = false;
     try { IS_TV = !!B.isTv(); } catch (e) {}
-    try {
-        var v = B.appVersion();
-        if (v) window.ANDROZON.version = v;      // версия APK — она же «Сборка» в настройках
-        window.ANDROZON.platform = 'android';
-    } catch (e2) {}
+    /* js/config.js грузится после этого файла и создаёт window.ANDROZON заново,
+       поэтому версию APK (она же «Сборка» в настройках) и признак платформы
+       ставим на DOMContentLoaded — app.js инициализируется позже в том же цикле. */
+    document.addEventListener('DOMContentLoaded', function () {
+        try {
+            var v = B.appVersion();
+            if (v && window.ANDROZON) window.ANDROZON.version = v;
+            if (window.ANDROZON) window.ANDROZON.platform = 'android';
+        } catch (e) {}
+    });
 
     /* ================= плеер: webapis.avplay поверх NativePlayer ================= */
 
@@ -489,13 +492,12 @@
                 return r;
             };
         }
-        if (UI.openSettings) {
-            var origOpen = UI.openSettings;
-            UI.openSettings = function () {
-                var r = origOpen.apply(UI, arguments);
-                setTimeout(paintDiag, 0);
-                return r;
-            };
+        /* Список настроек перерисовывается внутренней функцией ui.js (не через
+           UI.openSettings) — следим за ним наблюдателем и дописываем диагностику
+           под ним после каждой перерисовки. */
+        var list = document.getElementById('settings-list');
+        if (list && window.MutationObserver) {
+            new MutationObserver(function () { paintDiag(); }).observe(list, { childList: true });
         }
         paintAddress();
     }
@@ -523,8 +525,9 @@
     function maybeHint() {
         if (IS_TV) return;
         try {
-            if (U.storageGet('azHintWheel', false)) return;
-            U.storageSet('azHintWheel', true);
+            if (!window.U) return;
+            if (window.U.storageGet('azHintWheel', false)) return;
+            window.U.storageSet('azHintWheel', true);
         } catch (e) { return; }
         setTimeout(function () {
             try { if (window.UI && window.UI.toast) window.UI.toast(pick(WHEEL_TEXT).hint); } catch (e2) {}
