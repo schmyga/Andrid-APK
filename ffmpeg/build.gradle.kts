@@ -38,7 +38,9 @@ android {
 dependencies {
     implementation("androidx.media3:media3-decoder:1.5.1")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
-    // androidx.annotation приходит транзитивно из media3-common (1.6.0) — своей версии
-    // не объявляем: иначе compile- и runtime-classpath расходятся (consistent resolution)
+    // androidx.annotation у media3-common — runtime-зависимость (1.6.0), на compile-classpath
+    // его нет; объявляем ту же версию, иначе compile- и runtime-classpath расходятся
+    // (consistent resolution между конфигурациями модуля)
+    compileOnly("androidx.annotation:annotation:1.6.0")
     compileOnly("org.checkerframework:checker-qual:3.13.0")
 }

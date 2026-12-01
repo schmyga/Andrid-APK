@@ -195,7 +195,7 @@ jobs:
             # блок «What went wrong» целиком (40 строк), ошибки компиляции, FAILED
             {
               awk '/What went wrong/{f=1} f{print; n++} n>=40{exit}' gradle.log | sed 's/^[[:space:]]*//' | grep -v '^$'
-              grep -nE "(^|[^a-zA-Z])e: |rror:|FAILED|Exception" gradle.log | head -30
+              grep -nE -A3 "(^|[^a-zA-Z])e: |error:|warning: \[|FAILED|Exception" gradle.log | head -60
             } | awk '!seen[$0]++' | head -70 | while IFS= read -r line; do
               printf '::error title=gradle::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
             done
