@@ -85,6 +85,12 @@ jobs:
             echo "⚠ секреты AZ_KEYSTORE_* не заданы — release подписан debug-ключом (только для теста)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Веб-слой — дымовой тест (jsdom)
+        run: |
+          cd tools/smoke
+          npm install --no-audit --no-fund --silent
+          node smoke.js ../../app/src/main/assets/www
+
       - name: Сборка
         run: |
           chmod +x gradlew
