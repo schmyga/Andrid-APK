@@ -13,8 +13,8 @@ SDK кладётся в `ANDROID_HOME` (Android Studio → SDK Manager, или `
 ./gradlew bundleRelease        # app/build/outputs/bundle/release/app-release.aab  — Google Play
 ```
 
-Версия берётся из `AZ_VERSION_NAME` (по умолчанию `1.5.25`, одна нумерация с Tizen-виджетом):
-`versionCode = major*10000 + minor*100 + patch` (1.5.25 → 10525).
+Версия берётся из `AZ_VERSION_NAME` (по умолчанию `1.5.26`, одна нумерация с Tizen-виджетом):
+`versionCode = major*10000 + minor*100 + patch` (1.5.26 → 10526).
 
 ```bash
 ./gradlew assembleRelease -PAZ_VERSION_NAME=1.5.24
