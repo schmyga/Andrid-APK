@@ -51,6 +51,7 @@ tools/
   sync_web.py              скопировать веб-слой из репозитория Tizen и наложить Android-правки
   make_icons.py            иконки/баннеры/обложки магазинов из images/icon.png
   make_keystore.py         ключ подписи (PKCS12) без Java
+  smoke/                   дымовой тест веб-слоя в jsdom (мост, MAC/ID, плеер, круглое меню)
 docs/
   BUILD.md                 сборка (Android Studio, CLI, GitHub Actions) и подпись
   PUBLISHING.md            Google Play и RuStore по шагам, Data safety, возрастной рейтинг
@@ -60,6 +61,15 @@ store/
   google-play/  rustore/   тексты карточек (en/de/ru), иконки, обложки
   privacy-policy.html     политика конфиденциальности (ru/de/en) — разместить на портале
 .github/workflows/build.yml   сборка debug/release APK + release AAB на каждый push
+```
+
+## Проверка без устройства
+
+Веб-слой можно прогнать без APK и телефона — в jsdom с подделкой нативного моста
+(этот же тест выполняется в CI перед сборкой):
+
+```bash
+cd tools/smoke && npm install && npm test
 ```
 
 ## Сборка
