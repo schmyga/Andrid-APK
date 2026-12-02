@@ -452,8 +452,9 @@ class NativePlayer(
     /** Активный аудио-рендерер (состояние ≠ disabled) и имя его декодера. */
     private fun activeAudioDecoder(): Pair<String, String> {
         try {
-            val renderers: Array<Renderer> = player.renderers
-            for (r in renderers) {
+            val n = player.rendererCount
+            for (i in 0 until n) {
+                val r: Renderer = player.getRenderer(i)
                 if (r.trackType != C.TRACK_TYPE_AUDIO) continue
                 val state = try { r.state } catch (e: Throwable) { Renderer.STATE_DISABLED }
                 if (state == Renderer.STATE_DISABLED) continue
