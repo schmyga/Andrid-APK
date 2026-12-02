@@ -26,6 +26,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
@@ -81,6 +82,8 @@ class NativePlayer(
     @Volatile var audioInfoJson: String = ""; private set
     /** Последняя ошибка плеера (код + текст) — для диагностики в настройках. */
     @Volatile var lastError: String = ""; private set
+    /** Имя аппаратного аудио-декодера, созданного MediaCodec-рендерером (из AnalyticsListener). */
+    @Volatile private var audioDecoderName: String = ""
 
     /* ---- состояние главного потока ---- */
     private var trackRefs: List<TrackRef> = emptyList()
@@ -159,6 +162,24 @@ class NativePlayer(
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
+    /* Какой аппаратный декодер реально создан для звука (c2.android.aac.decoder,
+       OMX.google.ac3.decoder …) — FFmpeg-рендерер событий не шлёт, для него
+       показываем просто «FFmpeg». */
+    private val audioDecoderListener = object : AnalyticsListener {
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long
+        ) {
+            audioDecoderName = decoderName
+        }
+    }
+
+    init {
+        player.addAnalyticsListener(audioDecoderListener)
+    }
+
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
@@ -216,6 +237,7 @@ class NativePlayer(
         currentStreamsJson = "[]"
         audioInfoJson = ""
         lastError = ""
+        audioDecoderName = ""
         trackRefs = emptyList()
         startTicker()
         setMediaAndPrepare()
@@ -437,10 +459,7 @@ class NativePlayer(
                 if (state == Renderer.STATE_DISABLED) continue
                 val cls = r.javaClass.simpleName
                 val kind = if (cls.contains("Ffmpeg", true)) "ffmpeg" else "mediacodec"
-                if (r is MediaCodecRenderer) {
-                    val name = try { r.decoderName } catch (e: Throwable) { null }
-                    return Pair(kind, name ?: "")
-                }
+                if (r is MediaCodecRenderer) return Pair(kind, audioDecoderName)
                 return Pair(kind, "")
             }
         } catch (e: Throwable) {
@@ -625,6 +644,7 @@ class NativePlayer(
     }
 
     /** Фабрика рендереров: на телефоне ставит программный аудио-рендерер FFmpeg первым. */
+    @androidx.annotation.OptIn(UnstableApi::class)
     private class AzRenderersFactory(ctx: Context, private val ffmpegAudioFirst: Boolean) :
         DefaultRenderersFactory(ctx) {
         override fun buildAudioRenderers(

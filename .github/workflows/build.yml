@@ -194,12 +194,14 @@ jobs:
             echo "--- хвост лога ---" >> "$GITHUB_STEP_SUMMARY"
             tail -60 gradle.log >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            # ошибки — аннотациями шага (видны через API без скачивания логов):
-            # блок «What went wrong» целиком (40 строк), ошибки компиляции, FAILED
+            # ошибки — аннотациями шага (видны через API без скачивания логов).
+            # GitHub показывает не больше 10 аннотаций на шаг, поэтому первыми идут
+            # строки компилятора Kotlin/Java («e: file…»), затем «What went wrong».
             {
+              grep -E "(^|[^a-zA-Z])e: file|error:|FAILED|Caused by|What went wrong" gradle.log | sed 's/^[[:space:]]*//' | grep -v '^$' | head -12
               awk '/What went wrong/{f=1} f{print; n++} n>=40{exit}' gradle.log | sed 's/^[[:space:]]*//' | grep -v '^$'
               grep -nE -A3 "(^|[^a-zA-Z])e: |error:|warning: \[|FAILED|Exception" gradle.log | head -60
-            } | awk '!seen[$0]++' | head -70 | while IFS= read -r line; do
+            } | sed 's#file:///home/runner/work/Andrid-APK/Andrid-APK/##' | awk '!seen[$0]++' | head -70 | while IFS= read -r line; do
               printf '::error title=gradle::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
             done
             exit "$status"
