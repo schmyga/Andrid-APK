@@ -48,6 +48,8 @@ app/src/main/
   java/de/androzon/tv/
     MainActivity.kt        WebView + PlayerView, клавиши пульта, долгое OK, BACK, касания
     NativePlayer.kt        ExoPlayer с интерфейсом AVPlay (open/prepare/play/pause/seek/треки/размер кадра)
+    AzMediaSourceFactory.java  HLS без chunkless-подготовки (звук из .ts даже без CODECS аудио в m3u8)
+    AzHlsExtractorFactory.java MPEG-TS в HLS без сброса AAC (FLAG_IGNORE_AAC_STREAM)
     AndroidBridge.kt       @JavascriptInterface-мост (window.AndrozonNative)
     DeviceAddress.kt       MAC Ethernet / ID устройства, слежение за сетью
     KeyCodes.kt            таблица клавиш Android → Tizen

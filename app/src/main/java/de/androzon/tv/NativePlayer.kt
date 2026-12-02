@@ -35,7 +35,6 @@ import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -175,7 +174,7 @@ class NativePlayer(
             true
         )
         .setLoadControl(loadControl)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setMediaSourceFactory(AzMediaSourceFactory(dataSourceFactory))
         .setSeekBackIncrementMs(SEEK_STEP_MS)
         .setSeekForwardIncrementMs(SEEK_STEP_MS)
         // во время воспроизведения не даём уснуть CPU и сети (телефон с погашенным экраном)
@@ -278,6 +277,7 @@ class NativePlayer(
         watchdogRetries = 0
         main.removeCallbacks(audioWatchdog)
         AudioPolicy.preferFfmpeg = !tvDevice
+        player.volume = 1f
         trackRefs = emptyList()
         startTicker()
         setMediaAndPrepare()
@@ -450,6 +450,8 @@ class NativePlayer(
         trackRefs = refs
         totalTracksJson = total.toString()
         currentStreamsJson = current.toString()
+        /* при close()/stop() приходит пустой список групп — сохраняем снимок последнего потока для диагностики в настройках */
+        if (!prepared && groups.isEmpty()) return
         snapshotAudioInfo(tracks)
     }
 
@@ -460,9 +462,11 @@ class NativePlayer(
         var picked: Format? = null
         var hasAudio = false
         var selected = false
+        var videoCount = 0
         val groups = tracks.groups
         for (g in 0 until groups.size) {
             val group = groups[g]
+            if (group.type == C.TRACK_TYPE_VIDEO) { videoCount += group.length; continue }
             if (group.type != C.TRACK_TYPE_AUDIO) continue
             for (t in 0 until group.length) {
                 hasAudio = true
@@ -483,6 +487,7 @@ class NativePlayer(
             o.put("mime", "")
             o.put("codec", "")
         }
+        o.put("videoTracks", videoCount)
         /* selected=false при наличии аудиогрупп: ни один рендерер не поддерживает формат — звук не идёт */
         o.put("selected", !hasAudio || selected)
         val list = JSONArray()
@@ -561,18 +566,30 @@ class NativePlayer(
 
     private fun checkAudioRunning() {
         if (!prepared || policyFlipped) return
-        if (!hasAudioTrack()) { audioWatchdogNote = ""; return }
+        if (!hasAudioTrack()) {
+            audioWatchdogNote = if (player.videoSize.width > 0) "звуковой дорожки в потоке нет" else ""
+            return
+        }
         if (player.playbackState != Player.STATE_READY || !player.playWhenReady) {
             // ещё буферизует или на паузе — проверим позже (не более двух раз)
             if (watchdogRetries++ < 2) main.postDelayed(audioWatchdog, AUDIO_WATCH_MS)
             return
         }
+        if (audioAdvancing) { audioWatchdogNote = ""; return }
         val counters = audioCounters
         try { counters?.ensureUpdated() } catch (e: Throwable) { }
         val rendered = counters?.renderedOutputBufferCount ?: 0
+        if (rendered > 0 && watchdogRetries++ < 2) {
+            main.postDelayed(audioWatchdog, 3_000L)
+            return
+        }
         val active = activeAudioDecoder().first.isNotEmpty()
-        if (audioAdvancing || rendered > 0) { audioWatchdogNote = ""; return }
-        flipAudioPolicy(if (active) "декодер молчит" else "нет поддерживающего рендерера")
+        val reason = when {
+            !active -> "нет поддерживающего рендерера"
+            rendered > 0 -> "выход звука молчит"
+            else -> "декодер молчит"
+        }
+        flipAudioPolicy(reason)
     }
 
     private fun flipAudioPolicy(reason: String) {
@@ -665,7 +682,7 @@ class NativePlayer(
         o.put("ffmpegVersion", ffVersion)
         o.put("ffmpegDecoders", dec)
         val mc = JSONObject()
-        for (mime in listOf("audio/ac3", "audio/eac3", "audio/mpeg-L2", "audio/vnd.dts", "audio/aac")) {
+        for (mime in listOf("audio/ac3", "audio/eac3", "audio/mpeg-L2", "audio/vnd.dts", MimeTypes.AUDIO_AAC)) {
             try {
                 val names = JSONArray()
                 for (info in MediaCodecUtil.getDecoderInfos(mime, false, false)) names.put(info.name)
@@ -870,10 +887,10 @@ class NativePlayer(
 
             /** Есть хоть какой-то программный декодер FFmpeg (альтернатива для сторожа). */
             fun ffmpegAvailable(): Boolean {
-                if (cache["audio/aac"] == null) ffmpegHandles("audio/aac")
+                if (cache[MimeTypes.AUDIO_AAC] == null) ffmpegHandles(MimeTypes.AUDIO_AAC)
                 if (cache["audio/ac3"] == null) ffmpegHandles("audio/ac3")
                 if (cache["audio/mpeg"] == null) ffmpegHandles("audio/mpeg")
-                return (cache["audio/aac"] == true) || (cache["audio/ac3"] == true) || (cache["audio/mpeg"] == true)
+                return (cache[MimeTypes.AUDIO_AAC] == true) || (cache["audio/ac3"] == true) || (cache["audio/mpeg"] == true)
             }
         }
     }

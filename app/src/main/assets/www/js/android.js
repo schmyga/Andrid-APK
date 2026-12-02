@@ -869,7 +869,7 @@
         for (i = 0; i < names.length; i++) sw.push(shown[i] + (dec[names[i]] ? '✓' : '✗'));
         parts.push('звук sw: ' + sw.join(' '));
         var mc = j.mediaCodec || {};
-        var hw = [], keys = [['audio/ac3', 'AC3'], ['audio/eac3', 'EAC3'], ['audio/mpeg-L2', 'MP2'], ['audio/vnd.dts', 'DTS']];
+        var hw = [], keys = [['audio/ac3', 'AC3'], ['audio/eac3', 'EAC3'], ['audio/mpeg-L2', 'MP2'], ['audio/vnd.dts', 'DTS'], ['audio/mp4a-latm', 'AAC']];
         for (i = 0; i < keys.length; i++) {
             var list2 = mc[keys[i][0]];
             hw.push(keys[i][1] + ((list2 && list2.length) ? '✓' : '✗'));
@@ -877,7 +877,12 @@
         parts.push('звук hw: ' + hw.join(' '));
         if (j.audioPolicy) parts.push('порядок: ' + (j.audioPolicy === 'ffmpeg-first' ? 'сначала FFmpeg, потом MediaCodec' : 'сначала MediaCodec (ТВ), FFmpeg запасной'));
         var ai = j.audioInfo || {};
-        if (ai.mime) parts.push('сейчас: ' + (ai.codec || ai.mime) + (ai.renderer ? ' · ' + (ai.renderer === 'ffmpeg' ? 'FFmpeg' : (ai.decoder || 'MediaCodec')) : (ai.decoder ? ' · ' + ai.decoder : '')) + (ai.selected === false ? ' · нет декодера' : ''));
+        if (ai.mime) {
+            var meta = (ai.codec || ai.mime) + (ai.channels ? ' ' + ai.channels + 'ch' : '') + (ai.sampleRate ? ' ' + Math.round(ai.sampleRate / 1000) + 'k' : '');
+            parts.push('сейчас: ' + meta + (ai.renderer ? ' · ' + (ai.renderer === 'ffmpeg' ? 'FFmpeg' : (ai.decoder || 'MediaCodec')) : (ai.decoder ? ' · ' + ai.decoder : '')) + (j.audioAdvancing ? ' ✓' : '') + (ai.selected === false ? ' · нет декодера' : ''));
+        } else if (ai.videoTracks > 0) {
+            parts.push('сейчас: видео без звуковой дорожки');
+        }
         if (j.audioWatchdog) parts.push('сторож звука: ' + j.audioWatchdog);
         /* что ExoPlayer видит в потоке: MIME/каналы/частота каждой дорожки и поддержал ли её рендерер */
         var trs = (ai && ai.tracks) || [];
