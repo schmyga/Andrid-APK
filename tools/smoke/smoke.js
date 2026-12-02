@@ -221,14 +221,27 @@ function check(name, cond, extra) {
     const foc = box.querySelector('.focused');
     check('рамка фокуса на третьей строке', !!foc && foc.getAttribute('data-i') === '2', foc && foc.getAttribute('data-i'));
 
-    // свайп вверх на 200px → DOWN ×4 (ограничен списком)
+    // список из 4 строк: в jsdom он не прокручивается, поэтому свайп вверх = ▲ (фокус вверх)
     const before = S.itemIdx;
-    const mk = (type, x, y) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); return ev; };
-    document.dispatchEvent(mk('touchstart', 500, 800));
-    document.dispatchEvent(mk('touchmove', 500, 700));
-    document.dispatchEvent(mk('touchmove', 500, 600));
-    document.dispatchEvent(mk('touchend', 500, 600));
-    check('свайп вверх на 200px → фокус вниз (до конца списка)', S.itemIdx === 3 && before === 2, before + '→' + S.itemIdx);
+    const mk0 = (type, x, y) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); return ev; };
+    document.dispatchEvent(mk0('touchstart', 500, 800));
+    document.dispatchEvent(mk0('touchmove', 500, 750));
+    document.dispatchEvent(mk0('touchend', 500, 750));
+    check('непрокручиваемый список: свайп вверх → ▲ (itemIdx 1)', S.itemIdx === 1, S.itemIdx);
+    // теперь список прокручиваемый и стоит у нижнего края: свайп вверх → ▼ (дальше)
+    Object.defineProperty(box, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(box, 'clientHeight', { value: 300, configurable: true });
+    box.scrollTop = 700;
+    S.itemIdx = 2;
+    const evT = (type, x, y, target) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); if (target) Object.defineProperty(ev, 'target', { value: target }); return ev; };
+    document.dispatchEvent(evT('touchstart', 500, 800, box.children[2]));
+    document.dispatchEvent(evT('touchmove', 500, 700, box.children[2]));
+    document.dispatchEvent(evT('touchmove', 500, 600, box.children[2]));
+    document.dispatchEvent(evT('touchend', 500, 600));
+    check('прокручиваемый список у нижнего края: свайп вверх → ▼ (до конца списка)', S.itemIdx === 3 && before === 2, before + '→' + S.itemIdx);
+    box.scrollTop = 0;
+    Object.defineProperty(box, 'scrollHeight', { value: 0, configurable: true });
+    Object.defineProperty(box, 'clientHeight', { value: 0, configurable: true });
     // после свайпа click не должен срабатывать как OK
     const played2 = [];
     W.App.playLive = (it) => { played2.push(it && it.id); };
@@ -239,6 +252,30 @@ function check(name, cond, extra) {
     box.children[0].click();
     W.App.playLive = origPlay;
     check('после нового касания — снова выбор (itemIdx=0, playLive(c1))', S.itemIdx === 0 && played2[0] === 'c1', S.itemIdx + ' ' + JSON.stringify(played2));
+    // свайп = стрелка той же стороны: вправо в списке каналов → ▶ → программа/архив канала
+    S.epgOpen = false; S.zone = 'items';
+    document.dispatchEvent(mk0('touchstart', 300, 500));
+    for (let x = 348; x <= 420; x += 12) document.dispatchEvent(mk0('touchmove', x, 501));
+    document.dispatchEvent(mk0('touchend', 420, 501));
+    check('список каналов: свайп вправо → программа/архив (S.epgOpen)', S.epgOpen === true, S.epgOpen);
+    S.lastBackAt = 0;
+    W.__azKey(10009); await sleep(30);
+    check('BACK закрывает программу', S.epgOpen === false, S.epgOpen);
+    // влево → ◀ (фокус уходит в категории), программа не открывается
+    S.zone = 'items';
+    document.dispatchEvent(mk0('touchstart', 500, 500));
+    for (let x = 488; x >= 300; x -= 12) document.dispatchEvent(mk0('touchmove', x, 501));
+    document.dispatchEvent(mk0('touchend', 300, 501));
+    check('список каналов: свайп влево → ◀ (зона категорий), программа закрыта, вкладка та же', S.epgOpen === false && S.zone === 'cats' && S.tab === 'live', JSON.stringify([S.epgOpen, S.zone, S.tab]));
+    S.zone = 'items';
+    await sleep(450);
+    // инфо-панель справа (большой логотип + что идёт): касание → программа/архив канала
+    S.epgOpen = false; S.tab = 'live'; S.cols = 1; S.itemIdx = 0; S.zone = 'items';
+    S.view = [{ id: 'c1', name: 'Канал 1' }, { id: 'c2', name: 'Канал 2' }, { id: 'c3', name: 'Канал 3' }, { id: 'c4', name: 'Канал 4' }];
+    document.getElementById('info').click();
+    check('касание инфо-панели справа → программа/архив (S.epgOpen)', S.epgOpen === true, S.epgOpen);
+    S.lastBackAt = 0;
+    W.__azKey(10009); await sleep(30);
   }
 
   // --- телефон: подсказки жестов, кнопки ±30, значок формата звука ---
@@ -304,12 +341,19 @@ function check(name, cond, extra) {
     const pp = W.Player.play('http://example.test/live/2.m3u8', { live: true }).catch(() => {});
     await sleep(50);
     W.__azPlayerEvent('prepared');
+    // мелкие шаги по 8 px, как реальные touchmove на телефоне (раньше порог не набирался)
     document.dispatchEvent(mk('touchstart', 300, 300));
-    document.dispatchEvent(mk('touchmove', 420, 302));
-    document.dispatchEvent(mk('touchmove', 560, 305));
-    check('свайп вправо в эфире → программа канала (S.epgOpen)', S4.epgOpen === true, S4.epgOpen);
+    for (let x = 308; x <= 420; x += 8) document.dispatchEvent(mk('touchmove', x, 301));
+    check('свайп вправо в эфире (мелкими шагами) → программа канала (S.epgOpen)', S4.epgOpen === true, S4.epgOpen);
     W.__azKey(10009); // BACK закрывает программу
     await sleep(30);
+    S4.epgOpen = false;
+    // свайп влево — ничего
+    document.dispatchEvent(mk('touchstart', 500, 300));
+    for (let x = 492; x >= 300; x -= 8) document.dispatchEvent(mk('touchmove', x, 301));
+    document.dispatchEvent(mk('touchend', 300, 301));
+    check('свайп влево в эфире → ничего не открывается', S4.epgOpen === false && !S4.browseOver, JSON.stringify([S4.epgOpen, S4.browseOver]));
+    S4.lastBackAt = 0;
     W.App.liveChannel = origLive;
     // фильм: свайп вправо на 220 px → два нажатия ▶ → playerSeek через мост
     W.Player.stop();
@@ -413,6 +457,36 @@ function check(name, cond, extra) {
     check('DOWN после прокрутки — следующая строка (31)', S6.itemIdx === 31, S6.itemIdx);
     document.dispatchEvent(mkT('touchend'));
     box.scrollTop = 0;
+  }
+
+  // --- телефон: в окне программы свайп = стрелка той же стороны ---
+  {
+    const S8 = W.UI.state;
+    const fired = [];
+    const origFire = W.__azKey;
+    // подменяем обработчик клавиш на время теста: перехватываем коды
+    const origEpgKeyCodes = [];
+    S8.epgOpen = true; S8.browseOver = false; S8.playerOpen = true;
+    S8.epgFocusables = []; S8.epgList = []; S8.epgIdx = 0;
+    const mkE = (type, x, y) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); return ev; };
+    // окно программы без списка передач: epgKey на стрелки меняет S.epgIdx в пределах 0..-1 — поэтому
+    // проверяем через epgJumpDay: подменяем его отладочной записью
+    const UIo = W.UI;
+    // эмулируем: вместо реального epgKey считаем коды через перехват document keydown
+    const codes = [];
+    const onKey = (e) => { codes.push(e.keyCode); };
+    document.addEventListener('keydown', onKey, true);
+    document.dispatchEvent(mkE('touchstart', 500, 500));
+    document.dispatchEvent(mkE('touchmove', 560, 500));
+    document.dispatchEvent(mkE('touchend', 560, 500));
+    document.dispatchEvent(mkE('touchstart', 500, 500));
+    document.dispatchEvent(mkE('touchmove', 500, 560));
+    document.dispatchEvent(mkE('touchend', 500, 560));
+    document.addEventListener && document.removeEventListener('keydown', onKey, true);
+    check('окно программы: свайп вправо → ▶ (39), вниз → ▼ (40)', codes.length >= 2 && codes[0] === 39 && codes[codes.length - 1] === 40, JSON.stringify(codes));
+    void fired; void origFire; void origEpgKeyCodes; void UIo;
+    S8.epgOpen = false;
+    await sleep(450);   // клик сразу после свайпа игнорируется (SWIPE_CLICK_MS)
   }
 
   // --- телефон: касание карточки «канал · что идёт» в панели плеера → программа/архив ---

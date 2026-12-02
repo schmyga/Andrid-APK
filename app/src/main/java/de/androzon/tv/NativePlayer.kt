@@ -24,6 +24,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -67,6 +68,13 @@ import android.os.Build
  * своего потока) — команды публикуются в главный поток, а синхронные геттеры
  * читают снимки состояния, которые обновляются в главном потоке.
  */
+/** Порядок аудио-декодеров: true — для кодеков, которые умеет FFmpeg, аппаратный рендерер
+ *  «отказывается» и звук идёт через FFmpeg; false — как решил бы трек-селектор (аппаратный первым,
+ *  FFmpeg запасной). По умолчанию true на телефоне, false на ТВ; сторож звука может переключить. */
+private object AudioPolicy {
+    @Volatile var preferFfmpeg = false
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 class NativePlayer(
     context: Context,
@@ -88,6 +96,14 @@ class NativePlayer(
     @Volatile var lastError: String = ""; private set
     /** Имя аппаратного аудио-декодера, созданного MediaCodec-рендерером (из AnalyticsListener). */
     @Volatile private var audioDecoderName: String = ""
+    /** Счётчики аудио-декодера (onAudioEnabled) и «звук реально пошёл» (позиция AudioSink растёт). */
+    @Volatile private var audioCounters: DecoderCounters? = null
+    @Volatile private var audioAdvancing = false
+    /** Что сделал сторож звука (диагностика): причина и переключение порядка декодеров. */
+    @Volatile private var audioWatchdogNote: String = ""
+    private var policyFlipped = false
+    private var watchdogRetries = 0
+    private val tvDevice: Boolean = isTv(context)
 
     /* ---- состояние главного потока ---- */
     private var trackRefs: List<TrackRef> = emptyList()
@@ -136,7 +152,7 @@ class NativePlayer(
        а FFmpeg — запасной. На телефоне и планшете passthrough нет, поэтому звук
        сначала декодирует FFmpeg (как VLC/SmartIPTV: «всё играет»), а MediaCodec —
        запасной; видео в обоих случаях — сначала MediaCodec. */
-    private val renderersFactory = AzRenderersFactory(context, isTv(context))
+    private val renderersFactory = AzRenderersFactory(context, tvDevice)
         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         .setEnableDecoderFallback(true)
 
@@ -178,10 +194,22 @@ class NativePlayer(
         ) {
             audioDecoderName = decoderName
         }
+
+        override fun onAudioEnabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
+            audioCounters = decoderCounters
+            audioAdvancing = false
+        }
+
+        /* AudioSink начал выдавать кадры в динамик — единственный надёжный признак того,
+           что звук есть (декодер может «работать» и молчать). */
+        override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+            audioAdvancing = true
+        }
     }
 
     init {
         player.addAnalyticsListener(audioDecoderListener)
+        AudioPolicy.preferFfmpeg = !tvDevice
     }
 
     private val listener = object : Player.Listener {
@@ -193,6 +221,7 @@ class NativePlayer(
                     if (!prepared) {
                         prepared = true
                         emit("prepared", null)
+                        armAudioWatchdog()
                     }
                     emit("bufferingcomplete", null)
                 }
@@ -242,6 +271,13 @@ class NativePlayer(
         audioInfoJson = ""
         lastError = ""
         audioDecoderName = ""
+        audioCounters = null
+        audioAdvancing = false
+        audioWatchdogNote = ""
+        policyFlipped = false
+        watchdogRetries = 0
+        main.removeCallbacks(audioWatchdog)
+        AudioPolicy.preferFfmpeg = !tvDevice
         trackRefs = emptyList()
         startTicker()
         setMediaAndPrepare()
@@ -256,6 +292,7 @@ class NativePlayer(
     fun stop() = main.post {
         player.stop()
         stopTicker()
+        main.removeCallbacks(audioWatchdog)
         positionMs = 0
         durationMs = 0
     }
@@ -263,6 +300,7 @@ class NativePlayer(
     fun close() = main.post {
         player.clearMediaItems()
         stopTicker()
+        main.removeCallbacks(audioWatchdog)
         positionMs = 0
         durationMs = 0
         videoSizeJson = ""
@@ -447,6 +485,33 @@ class NativePlayer(
         }
         /* selected=false при наличии аудиогрупп: ни один рендерер не поддерживает формат — звук не идёт */
         o.put("selected", !hasAudio || selected)
+        val list = JSONArray()
+        for (g in 0 until groups.size) {
+            val group = groups[g]
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (t in 0 until group.length) {
+                val tf = group.getTrackFormat(t)
+                val sup = try {
+                    when (group.getTrackSupport(t)) {
+                        C.FORMAT_HANDLED -> "handled"
+                        C.FORMAT_UNSUPPORTED_TYPE -> "unsupported-type"
+                        C.FORMAT_UNSUPPORTED_SUBTYPE -> "unsupported-subtype"
+                        C.FORMAT_UNSUPPORTED_DRM -> "unsupported-drm"
+                        else -> "exceeds-capabilities"
+                    }
+                } catch (e: Throwable) { "?" }
+                val one = JSONObject()
+                one.put("mime", tf.sampleMimeType ?: "")
+                one.put("codecs", tf.codecs ?: "")
+                one.put("channels", tf.channelCount.takeIf { it > 0 } ?: JSONObject.NULL)
+                one.put("sampleRate", tf.sampleRate.takeIf { it > 0 } ?: JSONObject.NULL)
+                one.put("language", tf.language ?: "")
+                one.put("selected", group.isTrackSelected(t))
+                one.put("support", sup)
+                list.put(one)
+            }
+        }
+        o.put("tracks", list)
         val dec = activeAudioDecoder()
         o.put("renderer", dec.first)
         o.put("decoder", dec.second)
@@ -470,6 +535,65 @@ class NativePlayer(
         } catch (e: Throwable) {
         }
         return Pair("", "")
+    }
+
+    /* ---- сторож звука ----
+     * Дорожка в потоке есть, рендерер включён, но через несколько секунд после старта ни один
+     * кадр не дошёл до динамика (позиция AudioSink не растёт) — значит, выбранный декодер
+     * на этом потоке молчит. Меняем порядок декодеров (FFmpeg ↔ MediaCodec) и перечитываем
+     * тот же поток; один раз на open(). */
+    private val audioWatchdog = Runnable { checkAudioRunning() }
+
+    private fun armAudioWatchdog() {
+        main.removeCallbacks(audioWatchdog)
+        audioAdvancing = false
+        watchdogRetries = 0
+        main.postDelayed(audioWatchdog, AUDIO_WATCH_MS)
+    }
+
+    private fun hasAudioTrack(): Boolean {
+        val groups = player.currentTracks.groups
+        for (g in 0 until groups.size) {
+            if (groups[g].type == C.TRACK_TYPE_AUDIO && groups[g].length > 0) return true
+        }
+        return false
+    }
+
+    private fun checkAudioRunning() {
+        if (!prepared || policyFlipped) return
+        if (!hasAudioTrack()) { audioWatchdogNote = ""; return }
+        if (player.playbackState != Player.STATE_READY || !player.playWhenReady) {
+            // ещё буферизует или на паузе — проверим позже (не более двух раз)
+            if (watchdogRetries++ < 2) main.postDelayed(audioWatchdog, AUDIO_WATCH_MS)
+            return
+        }
+        val counters = audioCounters
+        try { counters?.ensureUpdated() } catch (e: Throwable) { }
+        val rendered = counters?.renderedOutputBufferCount ?: 0
+        val active = activeAudioDecoder().first.isNotEmpty()
+        if (audioAdvancing || rendered > 0) { audioWatchdogNote = ""; return }
+        flipAudioPolicy(if (active) "декодер молчит" else "нет поддерживающего рендерера")
+    }
+
+    private fun flipAudioPolicy(reason: String) {
+        policyFlipped = true
+        if (!AudioPolicy.preferFfmpeg && !AzMediaCodecAudioRenderer.ffmpegAvailable()) {
+            audioWatchdogNote = "$reason → альтернатив нет (FFmpeg нет в сборке)"
+            Log.w(TAG, "audio watchdog: $reason, but FFmpeg is unavailable")
+            return
+        }
+        val from = if (AudioPolicy.preferFfmpeg) "FFmpeg" else "MediaCodec"
+        AudioPolicy.preferFfmpeg = !AudioPolicy.preferFfmpeg
+        val to = if (AudioPolicy.preferFfmpeg) "FFmpeg" else "MediaCodec"
+        audioWatchdogNote = "$reason → $from → $to"
+        Log.w(TAG, "audio watchdog: $reason, audio decoders $from -> $to, restarting")
+        val item = player.currentMediaItem ?: return
+        val live = try { player.isCurrentMediaItemLive } catch (e: Throwable) { false }
+        val pos = player.currentPosition.coerceAtLeast(0)
+        val wasPlaying = player.playWhenReady
+        if (live) player.setMediaItem(item, true) else player.setMediaItem(item, pos)
+        player.prepare()
+        player.playWhenReady = wasPlaying
     }
 
     private fun snapshotSize(videoSize: VideoSize) {
@@ -519,7 +643,10 @@ class NativePlayer(
         o.put("device", Build.MODEL + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
         val tv = isTv(appContext)
         o.put("tv", tv)
-        o.put("audioPolicy", if (tv) "mediacodec-first" else "ffmpeg-first")
+        o.put("audioPolicy", if (AudioPolicy.preferFfmpeg) "ffmpeg-first" else "mediacodec-first")
+        o.put("audioWatchdog", audioWatchdogNote)
+        o.put("audioAdvancing", audioAdvancing)
+        o.put("audioRendered", try { val c = audioCounters; c?.ensureUpdated(); c?.renderedOutputBufferCount ?: 0 } catch (e: Throwable) { 0 })
         var ffOk = false
         var ffVersion = ""
         val dec = JSONObject()
@@ -685,7 +812,8 @@ class NativePlayer(
             }
             val ff = out.removeAt(ffIndex)
             out.add(0, ff)
-            Log.i("AndrozonPlayer", "audio: FFmpeg first (phone) for " + AzMediaCodecAudioRenderer.FFMPEG_CODECS.keys.joinToString(" "))
+            Log.i("AndrozonPlayer", "audio: FFmpeg first (phone) for " + AzMediaCodecAudioRenderer.FFMPEG_CODECS.keys.joinToString(" ") +
+                "; handles: " + AzMediaCodecAudioRenderer.FFMPEG_CODECS.keys.filter { AzMediaCodecAudioRenderer.ffmpegHandles(it) }.joinToString(" "))
         }
     }
 
@@ -703,7 +831,7 @@ class NativePlayer(
     ) {
         override fun supportsFormat(mediaCodecSelector: MediaCodecSelector, format: Format): Int {
             val mime = format.sampleMimeType?.lowercase(Locale.US) ?: ""
-            if (mime.isNotEmpty() && ffmpegDecodes(mime)) {
+            if (mime.isNotEmpty() && AudioPolicy.preferFfmpeg && ffmpegHandles(mime)) {
                 return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE)
             }
             return super.supportsFormat(mediaCodecSelector, format)
@@ -724,24 +852,37 @@ class NativePlayer(
             )
             private val cache = ConcurrentHashMap<String, Boolean>()
 
-            /** Модуль FFmpeg в сборке и в нём есть декодер для этого MIME. */
-            fun ffmpegDecodes(mime: String): Boolean {
-                val codec = FFMPEG_CODECS[mime] ?: return false
-                return cache.getOrPut(codec) {
+            /** Ровно критерий FfmpegAudioRenderer — FfmpegLibrary.supportsFormat(mime): модуль в
+             * сборке и в нём есть декодер именно для этого MIME. Например, AAC LATM/LOAS модуль
+             * не декодирует — тогда дорожка должна остаться за MediaCodec, а не остаться без
+             * рендерера вовсе (иначе видео идёт, а звука нет). */
+            fun ffmpegHandles(mime: String): Boolean {
+                return cache.getOrPut(mime) {
                     try {
                         val cls = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
                         val available = cls.getMethod("isAvailable").invoke(null) as Boolean
-                        available && (cls.getMethod("hasDecoder", String::class.java).invoke(null, codec) as Boolean)
+                        available && (cls.getMethod("supportsFormat", String::class.java).invoke(null, mime) as Boolean)
                     } catch (e: Throwable) {
                         false
                     }
                 }
+            }
+
+            /** Есть хоть какой-то программный декодер FFmpeg (альтернатива для сторожа). */
+            fun ffmpegAvailable(): Boolean {
+                if (cache["audio/aac"] == null) ffmpegHandles("audio/aac")
+                if (cache["audio/ac3"] == null) ffmpegHandles("audio/ac3")
+                if (cache["audio/mpeg"] == null) ffmpegHandles("audio/mpeg")
+                return (cache["audio/aac"] == true) || (cache["audio/ac3"] == true) || (cache["audio/mpeg"] == true)
             }
         }
     }
 
     companion object {
         private const val TAG = "AndrozonPlayer"
+
+        /** Столько секунд после старта ждём первый кадр звука, прежде чем менять декодер. */
+        private const val AUDIO_WATCH_MS = 5_000L
 
         /** Как на Tizen: русская дорожка предпочтительна при нескольких. */
         const val PREFERRED_AUDIO_LANGUAGE = "ru"

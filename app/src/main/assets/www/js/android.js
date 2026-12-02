@@ -404,8 +404,13 @@
            (как пультом, с листанием страниц по 100) и нажатие OK; то же для
            программы в EPG, сезона/серии в карточке, строк настроек;
          • касание категории слева — переход к ней, фокус уходит в список;
-         • свайп — стрелки: вверх/вниз листают список, в сетке фильмов ещё
-           влево/вправо; при просмотре свайп вверх/вниз переключает канал;
+         • свайп — стрелка той же стороны: вправо → ▶, влево → ◀, вниз → ▼, вверх → ▲
+           (программа, сезоны, настройки; в списке каналов ▶ = программа/архив).
+           Список, который прокручивается пальцем, едет сам, а фокус идёт за ним;
+           стрелки — только у края списка (следующая страница). При просмотре
+           свайп вверх/вниз переключает канал, вправо — программа/архив;
+         • касание карточки «канал · что идёт» (инфо справа в списке или в панели
+           плеера) — программа/архив канала;
          • касание во время просмотра (видео без списка) — OK: список каналов;
          • долгое касание — круглое меню цветных кнопок (см. выше). */
     var SWIPE_STEP = 48;          // пикселей жеста на одно нажатие стрелки
@@ -597,14 +602,20 @@
                 return;
             }
         }
-        /* карточка «логотип · канал · что идёт» в панели плеера: касание —
-           программа канала с архивом (как PLAY на пульте) */
-        if (st.playerOpen && !st.browseOver && !st.supportOpen && !st.pauseOpen && !st.exitOpen &&
-            t && t.closest && t.closest('#ov-player .p-media')) {
-            var ovP = document.getElementById('ov-player');
-            if (!ovP || !ovP.classList.contains('live')) return;
-            fireKey(415);
-            return;
+        /* карточка «логотип · канал · что идёт»: касание — программа канала с архивом
+           (как PLAY на пульте). В панели плеера и в списке каналов (инфо справа) */
+        if (t && t.closest && !st.supportOpen && !st.pauseOpen && !st.exitOpen) {
+            if (st.playerOpen && !st.browseOver && t.closest('#ov-player .p-media')) {
+                var ovP = document.getElementById('ov-player');
+                if (!ovP || !ovP.classList.contains('live')) return;
+                fireKey(415);
+                return;
+            }
+            if (!st.playerOpen && st.screen === 'browse' && st.tab === 'live' && !st.movieOpen &&
+                !st.detailOpen && !st.epgOpen && !st.searchOpen && !st.catsOpen && t.closest('#info')) {
+                fireKey(415);
+                return;
+            }
         }
         /* во время просмотра (видео без списка): касание = OK — список каналов */
         if (!st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen) return;
@@ -652,6 +663,31 @@
         var adx = Math.abs(dx), ady = Math.abs(dy);
         var steps;
         var st = uiState();
+
+        /* программа/архив («карусель» по передачам и дням, сама не прокручивается):
+           свайп = та же стрелка, что на пульте — вправо следующий день, влево предыдущий,
+           вниз следующая передача, вверх предыдущая */
+        if (st && st.epgOpen && !st.browseOver) {
+            if (adx >= SWIPE_STEP && adx > ady) {
+                /* день — раз в широкий шаг (список дней короткий, 14 за 2 недели) */
+                steps = Math.max(1, Math.floor(adx / SWIPE_SEEK_STEP));
+                suppressSyncUntil = Date.now() + 400;
+                for (var e1 = 0; e1 < steps; e1++) fireKey(dx > 0 ? 39 : 37);
+                touch.lx += (dx > 0 ? 1 : -1) * Math.max(steps * SWIPE_SEEK_STEP, SWIPE_STEP);
+                touch.ly = t.clientY;
+                lastSwipeAt = Date.now();
+            } else if (ady >= SWIPE_STEP && ady >= adx) {
+                steps = Math.floor(ady / SWIPE_STEP);
+                suppressSyncUntil = Date.now() + 400;
+                for (var e2 = 0; e2 < steps; e2++) fireKey(dy > 0 ? 40 : 38);
+                touch.ly += (dy > 0 ? 1 : -1) * steps * SWIPE_STEP;
+                touch.lx = t.clientX;
+                lastSwipeAt = Date.now();
+            }
+            if (e.cancelable) e.preventDefault();
+            return;
+        }
+
         if (ady >= SWIPE_STEP && ady >= adx) {
             /* вверх/вниз: в списке — фокус, в эфире — канал ▲▼.
                Список под пальцем прокручивается сам (нативный скролл), а фокус за
@@ -664,14 +700,20 @@
                 return;
             }
             steps = Math.floor(ady / SWIPE_STEP);
-            /* у нижнего края: сначала фокус в конец страницы и сразу дальше —
-               на следующую страницу (в сетке — строками) */
-            if (dy < 0 && touch.scroll && touch.scroll.id === 'items' && st &&
-                st.zone === 'items' && st.view && st.view.length) {
-                steps += Math.ceil(((st.view.length - 1) - st.itemIdx) / (st.cols || 1));
-            }
             suppressSyncUntil = Date.now() + 400;
-            for (var i = 0; i < steps; i++) fireKey(dy < 0 ? 40 : 38);   // палец вверх → фокус вниз
+            if (touch.scroll) {
+                /* прокручиваемый список у края: палец вверх → дальше (вниз), как
+                   продолжение прокрутки; у нижнего края сразу в конец страницы
+                   и на следующую (в сетке — строками) */
+                if (dy < 0 && touch.scroll.id === 'items' && st &&
+                    st.zone === 'items' && st.view && st.view.length) {
+                    steps += Math.ceil(((st.view.length - 1) - st.itemIdx) / (st.cols || 1));
+                }
+                for (var i = 0; i < steps; i++) fireKey(dy < 0 ? 40 : 38);
+            } else {
+                /* непрокручиваемый список (настройки, сезоны): свайп = стрелка той же стороны */
+                for (var i2 = 0; i2 < steps; i2++) fireKey(dy > 0 ? 40 : 38);
+            }
             touch.ly += (dy > 0 ? 1 : -1) * steps * SWIPE_STEP;
             touch.lx = t.clientX;
             lastSwipeAt = Date.now();
@@ -680,8 +722,16 @@
                 touch.ly = t.clientY;
                 if (window.Player && window.Player.isLive && window.Player.isLive()) {
                     /* эфир: свайп вправо — программа канала с архивом (как PLAY на пульте);
-                       влево — ничего, чтобы случайный жест не переключал каналы */
-                    if (dx > SWIPE_ARCHIVE_PX && !archiveFired) { archiveFired = true; fireKey(415); }
+                       влево — ничего, чтобы случайный жест не переключал каналы.
+                       Ширина жеста считается от начала касания (touch.x): события
+                       touchmove приходят каждые несколько пикселей, и «lx» здесь
+                       двигался бы вместе с пальцем — порог не набрался бы никогда */
+                    var dxs = t.clientX - touch.x;
+                    if (dxs > SWIPE_ARCHIVE_PX && !archiveFired) {
+                        archiveFired = true;
+                        lastSwipeAt = Date.now();
+                        fireKey(415);
+                    }
                     touch.lx = t.clientX;
                     return;
                 }
@@ -694,9 +744,19 @@
                 }
                 return;
             }
+            /* свайп = стрелка той же стороны: вправо → ▶ (в списке каналов —
+               программа/архив), влево → ◀. Как только фокус ушёл из списка
+               (категории, вкладки, открылась программа) — жест закончен, чтобы
+               длинный свайп не переключил вкладку */
             steps = Math.floor(adx / SWIPE_STEP);
-            for (var j = 0; j < steps; j++) fireKey(dx < 0 ? 39 : 37);  // палец влево → фокус вправо
-            touch.lx += (dx > 0 ? 1 : -1) * steps * SWIPE_STEP;
+            suppressSyncUntil = Date.now() + 400;
+            var swiped = 0;
+            for (var j = 0; j < steps; j++) {
+                fireKey(dx > 0 ? 39 : 37);
+                swiped++;
+                if (!st || st.zone !== 'items' || st.epgOpen || st.playerOpen || st.detailOpen) break;
+            }
+            touch.lx += (dx > 0 ? 1 : -1) * swiped * SWIPE_STEP;
             touch.ly = t.clientY;
             lastSwipeAt = Date.now();
         }
@@ -818,6 +878,19 @@
         if (j.audioPolicy) parts.push('порядок: ' + (j.audioPolicy === 'ffmpeg-first' ? 'сначала FFmpeg, потом MediaCodec' : 'сначала MediaCodec (ТВ), FFmpeg запасной'));
         var ai = j.audioInfo || {};
         if (ai.mime) parts.push('сейчас: ' + (ai.codec || ai.mime) + (ai.renderer ? ' · ' + (ai.renderer === 'ffmpeg' ? 'FFmpeg' : (ai.decoder || 'MediaCodec')) : (ai.decoder ? ' · ' + ai.decoder : '')) + (ai.selected === false ? ' · нет декодера' : ''));
+        if (j.audioWatchdog) parts.push('сторож звука: ' + j.audioWatchdog);
+        /* что ExoPlayer видит в потоке: MIME/каналы/частота каждой дорожки и поддержал ли её рендерер */
+        var trs = (ai && ai.tracks) || [];
+        if (trs.length && !(trs.length === 1 && trs[0].support === 'handled')) {
+            var SHORT = { 'audio/aac': 'AAC', 'audio/mp4a-latm': 'AAC-LATM', 'audio/ac3': 'AC3', 'audio/eac3': 'EAC3', 'audio/mpeg': 'MP3', 'audio/mpeg-L1': 'MP1', 'audio/mpeg-L2': 'MP2', 'audio/vnd.dts': 'DTS', 'audio/vnd.dts.hd': 'DTS-HD', 'audio/truehd': 'TrueHD', 'audio/flac': 'FLAC', 'audio/opus': 'Opus', 'audio/vorbis': 'Vorbis' };
+            var SUP = { handled: '✓', 'unsupported-type': '✗ тип', 'unsupported-subtype': '✗ кодек', 'unsupported-drm': '✗ drm', 'exceeds-capabilities': '✗ выше возможностей' };
+            var tl = [];
+            for (i = 0; i < trs.length; i++) {
+                var tr = trs[i];
+                tl.push((SHORT[tr.mime] || tr.mime || '?') + (tr.channels ? ' ' + tr.channels + 'ch' : '') + (tr.sampleRate ? ' ' + Math.round(tr.sampleRate / 1000) + 'k' : '') + ' ' + (SUP[tr.support] || tr.support || '?') + (tr.selected ? ' ●' : ''));
+            }
+            parts.push('дорожки: ' + tl.join(' · '));
+        }
         if (j.lastError) parts.push('ошибка: ' + String(j.lastError).substring(0, 80));
         d.textContent = parts.join('    ·    ');
     }

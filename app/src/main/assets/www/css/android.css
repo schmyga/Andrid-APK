@@ -138,6 +138,11 @@
 /* Кнопки ◀ ▶ под полосой: только телефон (body.az-touch) и не в эфире */
 .az-seekbtns { display: none; align-items: center; }
 body.az-touch #ov-player.ui:not(.live) .az-seekbtns { display: flex; pointer-events: auto; }
+/* панель плеера видна — её можно касаться: карточка канала открывает программу,
+   иначе касание уходит сквозь неё в видео (у оверлея pointer-events: none) */
+body.az-touch #ov-player.ui .p-bottom { pointer-events: auto; }
+body.az-touch #ov-player.ui .p-media { cursor: pointer; }
+body.az-touch #scr-browse #info .iposter, body.az-touch #scr-browse #info .ititle { cursor: pointer; }
 .az-seekbtns button {
     min-width: 92px; height: 54px; margin: 0 10px; padding: 0 20px;
     border-radius: 27px; border: 1px solid rgba(255,255,255,.28);
