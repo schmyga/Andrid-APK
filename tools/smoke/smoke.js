@@ -17,7 +17,7 @@ vc.on('warn', (...a) => log.push('console.warn: ' + a.join(' ')));
 
 let prepareCount = 0;
 const mock = {
-  isTv: () => true,
+  isTv: () => false,   // телефон: слой касаний (ползунок, кнопки ±30, подсказки)
   appVersion: () => '1.5.23',
   platform: () => 'android',
   androidVersion: () => 30,
@@ -45,6 +45,8 @@ const mock = {
     { type: 'AUDIO', index: 1, language: 'rus', extra_info: '{"Language":"rus"}' }
   ]),
   playerVideoSize: () => '{"width":3840,"height":2160}',
+  playerAudioInfo: () => JSON.stringify({ mime: 'audio/ac3', codec: 'AC3', channels: 6, sampleRate: 48000, language: 'deu', selected: true, renderer: 'ffmpeg', decoder: '' }),
+  playerDiagnostics: () => JSON.stringify({ ffmpeg: true, ffmpegVersion: 'n6.0', ffmpegDecoders: { ac3: true, eac3: true, mp3: true, dca: true, aac: true, truehd: true, flac: true }, mediaCodec: { 'audio/ac3': [], 'audio/eac3': ['OMX.google.eac3.decoder'], 'audio/mpeg-L2': [], 'audio/vnd.dts': [] }, audioInfo: { mime: 'audio/ac3', codec: 'AC3', renderer: 'ffmpeg', selected: true }, lastError: '' }),
   playerSelectTrack: (type, index) => { calls.push(['select', type, index]); return true; },
   playerDisplayMethod: (mode) => calls.push(['display', mode]),
   setPreferredAudioLanguage: () => {},
@@ -62,6 +64,19 @@ const dom = new JSDOM(html, {
   virtualConsole: vc,
   beforeParse(window) {
     window.AndrozonNative = mock;
+    // у file:// в jsdom нет localStorage (opaque origin) — подкладываем хранилище в памяти
+    const mem = {};
+    try {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: (k) => (Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null),
+          setItem: (k, v) => { mem[k] = String(v); },
+          removeItem: (k) => { delete mem[k]; },
+          clear: () => { for (const k of Object.keys(mem)) delete mem[k]; }
+        }
+      });
+    } catch (e) { /* настоящий localStorage уже есть */ }
     // сетевых запросов к порталу из теста нет — XHR падает, это ожидаемо
     window.XMLHttpRequest = function () {
       const xhr = { open() {}, setRequestHeader() {}, send() { setTimeout(() => { xhr.readyState = 4; xhr.status = 0; if (xhr.onerror) xhr.onerror(); }, 1); }, abort() {} };
@@ -224,6 +239,153 @@ function check(name, cond, extra) {
     box.children[0].click();
     W.App.playLive = origPlay;
     check('после нового касания — снова выбор (itemIdx=0, playLive(c1))', S.itemIdx === 0 && played2[0] === 'c1', S.itemIdx + ' ' + JSON.stringify(played2));
+  }
+
+  // --- телефон: подсказки жестов, кнопки ±30, значок формата звука ---
+  check('телефон: body.az-touch', document.body.classList.contains('az-touch'));
+  {
+    const S3 = W.UI.state;
+    S3.playerOpen = true; S3.browseOver = false; S3.supportOpen = false; S3.pauseOpen = false; S3.epgOpen = false;
+    W.UI.openPlayer('Фильм', '', { live: false });
+    const hint = document.getElementById('p-hint').textContent;
+    check('подсказка про ползунок в панели фильма', /bottom bar/.test(hint), hint);
+    check('овлей плеера без класса live (фильм)', !document.getElementById('ov-player').classList.contains('live'));
+    const btns = document.getElementById('az-seekbtns');
+    check('кнопки ±30 под полосой (2 шт.)', !!btns && btns.querySelectorAll('button').length === 2, btns ? btns.querySelectorAll('button').length : 'нет');
+    W.UI.openPlayer('Канал', '', { live: true });
+    check('подсказка про свайп вправо в эфире', /swipe right/.test(document.getElementById('p-hint').textContent), document.getElementById('p-hint').textContent);
+    check('овлей плеера с классом live (эфир)', document.getElementById('ov-player').classList.contains('live'));
+    W.__azPlayerEvent('bufferingcomplete');
+    const ai = W.Player.audioInfo();
+    check('audioInfo из моста (AC3 · ffmpeg)', ai && ai.codec === 'AC3' && ai.renderer === 'ffmpeg', JSON.stringify(ai));
+    W.UI.openPlayer('Канал', '', { live: true });
+    W.UI.osdShow();
+    const badges = Array.from(document.querySelectorAll('#p-badges .p-badge')).map((b) => b.textContent).join(' | ');
+    check('значок «Формат: AC3 5.1 · FFmpeg» в панели', /AC3 5\.1 · FFmpeg/.test(badges), badges);
+  }
+
+  // --- перемотка пальцем по полосе ---
+  {
+    const ov = document.getElementById('ov-player');
+    ov.classList.remove('hidden'); ov.classList.add('ui'); ov.classList.remove('live');
+    S.playerOpen = true; S.browseOver = false; S.supportOpen = false; S.epgOpen = false; S.pauseOpen = false;
+    S.lastInfo = { live: false, position: 1000000, duration: 6000000 };
+    const bar = document.getElementById('p-progress');
+    bar.getBoundingClientRect = () => ({ left: 100, top: 500, bottom: 524, right: 1100, width: 1000, height: 24 });
+    const seeked = [];
+    const origSeekRatio = W.App.seekToRatio;
+    W.App.seekToRatio = (r) => { seeked.push(r); return true; };
+    const mk = (type, x, y) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); return ev; };
+    document.dispatchEvent(mk('touchstart', 600, 512));
+    document.dispatchEvent(mk('touchmove', 700, 512));
+    document.dispatchEvent(mk('touchmove', 800, 512));
+    check('предпросмотр: полоса идёт за пальцем (70%)', Math.abs(parseFloat(document.getElementById('p-elapsed').style.width) - 70) < 0.01, document.getElementById('p-elapsed').style.width + ' / ' + document.getElementById('p-time-cur').textContent);
+    check('пока палец на полосе — перемотки нет', seeked.length === 0, JSON.stringify(seeked));
+    document.dispatchEvent(mk('touchend', 800, 512));
+    check('отпустил палец → seekToRatio(0.7)', seeked.length === 1 && Math.abs(seeked[0] - 0.7) < 0.001, JSON.stringify(seeked));
+    document.dispatchEvent(mk('touchstart', 600, 100));
+    document.dispatchEvent(mk('touchmove', 900, 100));
+    document.dispatchEvent(mk('touchend', 900, 100));
+    check('касание мимо полосы не перематывает', seeked.length === 1, JSON.stringify(seeked));
+    W.App.seekToRatio = origSeekRatio;
+    ov.classList.remove('ui');
+  }
+
+  // --- свайпы в плеере: эфир → вправо = программа/архив; фильм → ◀ ▶ ---
+  {
+    const S4 = W.UI.state;
+    S4.playerOpen = true; S4.browseOver = false; S4.epgOpen = false;
+    S4.liveCtx = { list: [{ id: 'c1', name: 'Канал 1', archive: 7 }], id: 'c1' };
+    const origLive = W.App.liveChannel;
+    W.App.liveChannel = () => ({ id: 'c1', name: 'Канал 1', archive: 7 });
+    const mk = (type, x, y) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: y }] }); return ev; };
+    W.Player.stop();
+    await sleep(50);
+    const pp = W.Player.play('http://example.test/live/2.m3u8', { live: true }).catch(() => {});
+    await sleep(50);
+    W.__azPlayerEvent('prepared');
+    document.dispatchEvent(mk('touchstart', 300, 300));
+    document.dispatchEvent(mk('touchmove', 420, 302));
+    document.dispatchEvent(mk('touchmove', 560, 305));
+    check('свайп вправо в эфире → программа канала (S.epgOpen)', S4.epgOpen === true, S4.epgOpen);
+    W.__azKey(10009); // BACK закрывает программу
+    await sleep(30);
+    W.App.liveChannel = origLive;
+    // фильм: свайп вправо на 220 px → два нажатия ▶ → playerSeek через мост
+    W.Player.stop();
+    await sleep(50);
+    const pos0 = mock.playerPosition();
+    const callsBefore = calls.filter((c) => c[0] === 'seek').length;
+    const p2 = W.Player.play('http://example.test/vod/1.mp4', { live: false }).catch(() => {});
+    await sleep(50);
+    W.__azPlayerEvent('prepared');
+    document.dispatchEvent(mk('touchstart', 300, 300));
+    document.dispatchEvent(mk('touchmove', 410, 300));
+    document.dispatchEvent(mk('touchmove', 520, 300));
+    document.dispatchEvent(mk('touchend', 520, 300));
+    const seeks = calls.filter((c) => c[0] === 'seek').slice(callsBefore);
+    check('свайп вправо в фильме → перемотка вперёд (seek +30 с, затем ещё)', seeks.length >= 2 && seeks[0][1] >= 30000 && seeks[1][1] > seeks[0][1], JSON.stringify(seeks));
+    const pHint = document.getElementById('p-hint').textContent;
+    check('подсказка показывает шаг (+30 сек / +1 мин)', /\+/.test(pHint), pHint);
+    W.Player.stop();
+    void pp; void p2;
+  }
+
+  // --- сериалы: карточка с описанием, «Продолжить», выбор серии ---
+  await sleep(450); // click сразу после свайпа игнорируется 400 мс
+  {
+    const S5 = W.UI.state;
+    S5.screen = 'browse'; S5.playerOpen = false; S5.movieOpen = false; S5.epgOpen = false;
+    S5.browseOver = false; S5.searchOpen = false; S5.exitOpen = false; S5.detailOpen = false;
+    document.body.classList.remove('boot');
+    document.getElementById('ov-player').classList.add('hidden');
+    const eps = [
+      { id: 'e1', num: 1, title: 'Серия 1', kind: 'episode' },
+      { id: 'e2', num: 2, title: 'Встреча', kind: 'episode' },
+      { id: 'e3', num: 3, title: 'Серия 3', kind: 'episode' }
+    ];
+    const series = { id: 's1', name: 'Дом', kind: 'series', plot: '', icon: '', genre: 'Драма', year: '2021', rating: '7.1' };
+    W.U.storageSet('resume', { '|e1': { p: 590000, d: 600000, t: 1000 }, '|e2': { p: 120000, d: 1800000, t: 2000 } });
+    const go = W.App.seriesResume({ seasons: [{ num: 1, episodes: eps }] });
+    check('seriesResume: недосмотренная серия e2 (e1 досмотрена)', !!go && go.ep.id === 'e2' && go.season === 1, JSON.stringify(go && go.ep));
+    W.U.storageSet('resume', { '|e1': { p: 590000, d: 600000, t: 1000 } });
+    const go2 = W.App.seriesResume({ seasons: [{ num: 1, episodes: eps }] });
+    check('seriesResume: после досмотренной e1 — следующая e2', !!go2 && go2.ep.id === 'e2', JSON.stringify(go2 && go2.ep));
+    W.U.storageSet('resume', {});
+    check('seriesResume: ничего не смотрели — null', W.App.seriesResume({ seasons: [{ num: 1, episodes: eps }] }) === null);
+
+    const origInfo = W.App.seriesInfo;
+    W.App.seriesInfo = () => Promise.resolve({ info: { name: 'Дом', plot: 'Описание сериала с сервера', icon: '' }, seasons: [{ num: 1, episodes: eps }] });
+    S5.tab = 'series'; S5.view = [series]; S5.itemIdx = 0; S5.zone = 'items'; S5.cols = 1;
+    W.__azKey(13);                       // OK на сериале → панель сезонов
+    await sleep(80);
+    check('панель сериала открыта', S5.detailOpen === true && !document.getElementById('ov-detail').classList.contains('hidden'));
+    check('описание сериала из ответа сервера', document.getElementById('detail-desc').textContent === 'Описание сериала с сервера', document.getElementById('detail-desc').textContent);
+    check('строки серий: 3', S5.detailRows.length === 3, S5.detailRows.length);
+    check('фокус на первой серии', S5.detailIdx === 0, S5.detailIdx);
+    const played = [];
+    const origPlayEp = W.App.playEpisode;
+    W.App.playEpisode = (ep, title, fromStart) => { played.push([ep.id, title, fromStart]); };
+    S5.detailRows[1].node.click();       // касание второй серии (слой касаний → стрелки + OK)
+    check('касание серии → карточка серии, панель закрыта', S5.movieOpen === true && S5.detailOpen === false && document.getElementById('ov-detail').classList.contains('hidden') && !document.getElementById('ov-movie').classList.contains('hidden'));
+    check('карточка: «Дом · S1E2»', document.getElementById('movie-title').textContent === 'Дом · S1E2', document.getElementById('movie-title').textContent);
+    check('карточка: описание сериала и название серии', document.getElementById('movie-desc').textContent === 'Описание сериала с сервера' && /Встреча/.test(document.getElementById('movie-meta').textContent), document.getElementById('movie-meta').textContent);
+    const b1 = Array.from(document.querySelectorAll('#movie-actions .movie-btn')).map((b) => b.textContent);
+    check('непросмотренная серия: кнопка «Смотреть»', b1.join('|') === W.I18N.t('movie.watch'), b1.join('|'));
+    document.querySelector('#movie-actions .movie-btn').click();
+    check('«Смотреть» → playEpisode(e2, "Дом · S1E2", с начала)', played.length === 1 && played[0][0] === 'e2' && played[0][1] === 'Дом · S1E2' && played[0][2] === true, JSON.stringify(played));
+    // недосмотренная серия → «Смотреть сначала» + «Продолжить»
+    W.U.storageSet('resume', { '|e1': { p: 120000, d: 1800000, t: 5000 } });
+    W.__azKey(10009); // BACK из плеера (закрывает его)
+    S5.detailOpen = true; S5.detailRows[0].node.click();
+    const b2 = Array.from(document.querySelectorAll('#movie-actions .movie-btn')).map((b) => b.textContent);
+    check('недосмотренная серия: «Сначала» и «Продолжить»', b2.join('|') === W.I18N.t('movie.restart') + '|' + W.I18N.t('movie.resume'), b2.join('|'));
+    document.querySelectorAll('#movie-actions .movie-btn')[1].click();
+    check('«Продолжить» → playEpisode(e1, …, не с начала)', played.length === 2 && played[1][0] === 'e1' && played[1][2] === false, JSON.stringify(played));
+    W.App.playEpisode = origPlayEp;
+    W.App.seriesInfo = origInfo;
+    W.U.storageSet('resume', {});
+    W.UI.closePlayer();
   }
 
   // --- выход ---

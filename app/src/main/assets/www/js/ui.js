@@ -37,7 +37,7 @@ var UI = (function () {
         waitKey: '',
         epgOpen: false, epgList: [], epgIdx: 0, epgChannel: null, epgFocusables: [],
         epgPastDays: 14, epgArchiveFrom: 0, epgDayCur: 0, epgDayEls: [],
-        detailOpen: false, detailRows: [], detailIdx: 0, detailItem: null,
+        detailOpen: false, detailRows: [], detailIdx: 0, detailItem: null, detailSeries: null,
         movieOpen: false, movieItem: null, movieEpTitle: '', movieBtns: [], movieIdx: 0, moviePos: 0,
         failSplashTimer: null, failSplashOn: false,
         playerOpen: false, playerUi: false,
@@ -2312,6 +2312,7 @@ var UI = (function () {
         if (!item) return;
         S.detailOpen = true;
         S.detailItem = item;
+        S.detailSeries = item;
         S.detailRows = [];
         S.detailIdx = 0;
         qs('#detail-title').textContent = item.name;
@@ -2338,6 +2339,23 @@ var UI = (function () {
 
         app().seriesInfo(item).then(function (data) {
             if (!S.detailOpen || S.detailItem !== item) return;
+            /* описание и постер сериала приходят вместе с сезонами, а в списке
+               категорий их часто нет — дополняем карточку */
+            var info = (data && data.info) || {};
+            if (info.plot && !qs('#detail-desc').textContent) qs('#detail-desc').textContent = info.plot;
+            if (info.plot && !item.plot) item.plot = info.plot;
+            if (info.icon && !item.icon) {
+                item.icon = info.icon;
+                poster.src = info.icon;
+                poster.style.visibility = 'visible';
+            }
+            for (var si = 0; data.seasons && si < data.seasons.length; si++) {
+                var eps = data.seasons[si].episodes || [];
+                for (var ei = 0; ei < eps.length; ei++) {
+                    if (!eps[ei].plot && info.plot) eps[ei].plot = info.plot;
+                    if (!eps[ei].icon && item.icon) eps[ei].icon = item.icon;
+                }
+            }
             qs('#detail-sub').textContent = T('detail.seasons', { n: data.seasons.length });
             renderDetail(data);
         }, function () {
@@ -2350,6 +2368,21 @@ var UI = (function () {
         var box = qs('#detail-body');
         U.clear(box);
         S.detailRows = [];
+        /* смотрели этот сериал — первой строкой «Продолжить»: карточка серии
+           с кнопками «Продолжить» / «Смотреть сначала», как у фильма */
+        var go = app().seriesResume ? app().seriesResume(data) : null;
+        if (go && go.ep) {
+            var row0 = el('div', 'ep ep-resume');
+            row0.appendChild(el('div', 'en', '▶'));
+            row0.appendChild(el('div', 'et', T('detail.resume', {
+                v: 'S' + go.season + 'E' + go.ep.num + (go.ep.title ? ' · ' + go.ep.title : '')
+            })));
+            box.appendChild(row0);
+            S.detailRows.push({ node: row0, ep: go.ep, season: go.season });
+            S.detailIdx = 0;
+        } else {
+            S.detailIdx = -1;
+        }
         for (var i = 0; i < data.seasons.length; i++) {
             var s = data.seasons[i];
             box.appendChild(el('div', 'season', T('detail.season', { n: s.num })));
@@ -2368,8 +2401,8 @@ var UI = (function () {
                 S.detailRows.push({ node: row, ep: ep, season: s.num });
             }
         }
-        S.detailIdx = 0;
-        focusOn(S.detailRows.length ? S.detailRows[0].node : null, box);
+        if (S.detailIdx < 0) S.detailIdx = 0;
+        focusOn(S.detailRows.length ? S.detailRows[S.detailIdx].node : null, box);
     }
 
     function detailKey(code) {
@@ -2392,12 +2425,12 @@ var UI = (function () {
         }
         if (code === K.ENTER) {
             var r = S.detailRows[S.detailIdx];
-            if (!r) return true;
+            if (!r || !r.ep) return true;
             var epTitle = S.detailItem.name + ' · S' + r.season + 'E' + r.ep.num;
+            /* серия, как и фильм, открывается карточкой: описание и кнопки
+               «Смотреть» или «Продолжить» / «Смотреть сначала» */
             closeDetail();
-            var pos = app().resumeFor ? app().resumeFor(r.ep) : 0;
-            if (pos >= MOVIE_RESUME_MIN) openMovieCard(r.ep, epTitle);
-            else app().playEpisode(r.ep, epTitle);
+            openMovieCard(r.ep, epTitle);
             return true;
         }
         return true;
@@ -2423,31 +2456,40 @@ var UI = (function () {
         S.movieItem = item;
         S.movieEpTitle = epTitle || '';
         S.moviePos = app().resumeFor ? app().resumeFor(item) : 0;
+        /* серия: название сериала + S1E3, в описании — название серии, если
+           оно не просто «Серия 3»; данные (год, жанр, рейтинг) — от сериала */
+        var series = epTitle ? S.detailSeries : null;
+        var epName = epTitle ? String(item.title || '') : '';
+        if (/^(?:Серия|Серія|Episode|Folge)\s*\d+\s*$/i.test(epName) ||
+            /^S\d+E\d+$/i.test(epName)) epName = '';
         qs('#movie-title').textContent = epTitle || item.name;
         qs('#movie-meta').textContent = vodMeta({
-            rating: item.rating,
-            year: itemYear(item),
-            genres: item.genre ? [item.genre] : null,
-            kind: epTitle ? T('info.episode') : T('info.movie')
+            rating: (series && series.rating) || item.rating,
+            year: series ? itemYear(series) : itemYear(item),
+            genres: ((series && series.genre) || item.genre) ? [((series && series.genre) || item.genre)] : null,
+            kind: epTitle ? (T('info.episode') + (epName ? ' · ' + epName : '')) : T('info.movie')
         });
         var desc = qs('#movie-desc');
-        desc.textContent = item.plot || '';
-        desc.style.display = item.plot ? '' : 'none';
+        var plot = item.plot || (series && series.plot) || '';
+        desc.textContent = plot;
+        desc.style.display = plot ? '' : 'none';
         U.clear(qs('#movie-more'));
         var poster = qs('#movie-poster');
-        if (item.icon) { poster.src = item.icon; poster.style.visibility = 'visible'; }
+        var pic = item.icon || (series && series.icon) || '';
+        if (pic) { poster.src = pic; poster.style.visibility = 'visible'; }
         else poster.style.visibility = 'hidden';
         qs('#movie-hint').textContent = T('movie.hint');
         buildMovieBtns();
         qs('#ov-movie').classList.remove('hidden');
 
-        if (app().details) {
+        /* get_vod_info — только для фильмов: для серии сервер так не отвечает */
+        if (app().details && !epTitle) {
             app().details(item).then(function (d) {
                 if (!d || !S.movieOpen || S.movieItem !== item) return;
                 fillMovieData(d);
             }, function () {});
         }
-        app().tmdbFor(item, 'movies').then(function (meta) {
+        app().tmdbFor(series || item, 'movies').then(function (meta) {
             if (!meta || !S.movieOpen || S.movieItem !== item) return;
             var d2 = qs('#movie-desc');
             if (!d2.textContent && meta.plot) {
@@ -2750,6 +2792,8 @@ var UI = (function () {
         }
         setPlayerHint(media && media.live ? T('player.hintLive') : T('player.hintVod'));
 
+        /* класс live: панель в эфире без ручки перемотки (css/android.css) */
+        qs('#ov-player').classList.toggle('live', !!(media && media.live));
         qs('#ov-player').classList.remove('hidden');
         qs('#scr-browse').classList.remove('show');
         qs('#ov-loading').classList.add('hidden');
@@ -2811,6 +2855,17 @@ var UI = (function () {
         if (audio) box.appendChild(el('span', 'p-badge', T('osd.audio', { name: audio })));
         var asp = window.Player.aspect ? window.Player.aspect() : null;
         if (asp && asp.label) box.appendChild(el('span', 'p-badge', T('osd.aspect', { name: T(asp.label) })));
+        /* кодек и декодер звуковой дорожки (только Android: js/android.js) —
+           сразу видно, чем декодируется звук и есть ли декодер вообще */
+        var ai = window.Player.audioInfo ? window.Player.audioInfo() : null;
+        if (ai && ai.codec) {
+            var dec = ai.renderer === 'ffmpeg' ? 'FFmpeg' : String(ai.decoder || '');
+            dec = dec.replace(/^OMX\.[^.]+\./i, '').replace(/^c2\.android\./i, 'c2.');
+            var ch = ai.channels ? (ai.channels === 8 ? '7.1' : (ai.channels === 6 ? '5.1' : (ai.channels > 2 ? ai.channels + 'ch' : ''))) : '';
+            var txt = ai.codec + (ch ? ' ' + ch : '') + (dec ? ' · ' + dec : '') +
+                (ai.selected === false ? ' · ' + T('osd.noDecoder') : '');
+            box.appendChild(el('span', 'p-badge', T('osd.codec', { v: txt })));
+        }
     }
 
     function updateOsdRes() {
@@ -3403,6 +3458,7 @@ var UI = (function () {
         setWaitRetry: setWaitRetry,
         openPlayer: openPlayer,
         closePlayer: closePlayer,
+        osdShow: showOsd,
         updatePlayerProgress: updatePlayerProgress,
         setPlayerHint: setPlayerHint,
         setPlayerSub: setPlayerSub,

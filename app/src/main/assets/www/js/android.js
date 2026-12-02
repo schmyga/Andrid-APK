@@ -81,7 +81,7 @@
         av.preparing = true;
         B.playerPrepare();
     };
-    av.play = function () { B.playerPlay(); B.keepScreenOn(true); };
+    av.play = function () { B.playerPlay(); B.keepScreenOn(true); refreshAudioInfo(); };
     av.pause = function () { B.playerPause(); };
     av.stop = function () { dropPrepare(); av.listener = null; B.playerStop(); B.keepScreenOn(false); };
     av.close = function () { dropPrepare(); av.listener = null; B.playerClose(); B.keepScreenOn(false); };
@@ -108,14 +108,26 @@
 
     /* События плеера из Kotlin. Имена — как у AVPlay (onbufferingstart, …),
        чтобы listener из js/player.js подошёл без изменений. */
+    /* Кодек и декодер текущей звуковой дорожки — для панели плеера (значок
+       «Формат: AC3 5.1 · FFmpeg»): сразу видно, чем декодируется звук. */
+    function refreshAudioInfo() {
+        try {
+            var P = window.Player;
+            if (!P || !P.setAudioInfo) return;
+            P.setAudioInfo(jparse(B.playerAudioInfo ? B.playerAudioInfo() : '', null));
+        } catch (e) {}
+    }
+
     window.__azPlayerEvent = function (name, value) {
         try {
             if (name === 'prepared') {
                 var ok = av.prepOk;
                 dropPrepare();
+                refreshAudioInfo();
                 if (ok) ok();
                 return;
             }
+            if (name === 'bufferingcomplete') refreshAudioInfo();
             if (name === 'error') {
                 var err = { name: String(value || ''), message: String(value || '') };
                 if (av.preparing) {
@@ -397,8 +409,78 @@
          • касание во время просмотра (видео без списка) — OK: список каналов;
          • долгое касание — круглое меню цветных кнопок (см. выше). */
     var SWIPE_STEP = 48;          // пикселей жеста на одно нажатие стрелки
+    var SWIPE_SEEK_STEP = 110;    // в фильме/архиве: одно ◀ ▶ на столько пикселей
+    var SWIPE_ARCHIVE_PX = 70;    // в эфире: свайп вправо шире этого — программа/архив
     var SWIPE_CLICK_MS = 400;     // click сразу после свайпа игнорируем
     var touch = null, lastSwipeAt = 0;
+    var seekDrag = null;          // перемотка пальцем по полосе: { x0, ratio, moved }
+    var archiveFired = false;     // свайп вправо в эфире срабатывает один раз за жест
+
+    /* Полоса прогресса в панели плеера: на телефоне её ведут пальцем (как
+       ползунок). Пока панель спрятана (нет класса ui) или идёт эфир (класс
+       live) — касание полосы не перематывает. */
+    function seekBarAt(x, y) {
+        var st = uiState();
+        if (!st || !st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen ||
+            st.exitOpen || st.epgOpen) return null;
+        var ov = document.getElementById('ov-player');
+        if (!ov || !ov.classList.contains('ui') || ov.classList.contains('live')) return null;
+        var bar = document.getElementById('p-progress');
+        if (!bar) return null;
+        var r = bar.getBoundingClientRect();
+        if (!(r.width > 0) || y < r.top - 40 || y > r.bottom + 40) return null;
+        return bar;
+    }
+
+    function seekRatio(bar, x) {
+        var r = bar.getBoundingClientRect();
+        if (!(r.width > 0)) return 0;
+        return Math.max(0, Math.min(1, (x - r.left) / r.width));
+    }
+
+    /* Предпросмотр: полоса и текущее время двигаются за пальцем, перемотка —
+       когда палец отпущен (в архиве каждое движение иначе переоткрывает поток). */
+    function seekPreview(ratio) {
+        var fill = document.getElementById('p-elapsed');
+        if (fill) fill.style.width = (ratio * 100).toFixed(2) + '%';
+        var st = uiState();
+        var dur = (st && st.lastInfo && st.lastInfo.duration) || 0;
+        if (dur > 0 && window.U && window.U.fmtTime) {
+            var cur = document.getElementById('p-time-cur');
+            if (cur) cur.textContent = window.U.fmtTime(dur * ratio);
+        }
+    }
+
+    function seekCommit(ratio) {
+        try {
+            if (window.App && window.App.seekToRatio) window.App.seekToRatio(ratio);
+        } catch (e) {}
+    }
+
+    /* Кнопки ◀ ▶ под полосой (только телефон, только не в эфире): то же, что
+       клавиши перемотки на пульте — шаг растёт при частых нажатиях. */
+    function buildSeekButtons() {
+        var row = document.querySelector('#ov-player .p-times');
+        if (!row || document.getElementById('az-seekbtns')) return;
+        var box = document.createElement('div');
+        box.id = 'az-seekbtns';
+        box.className = 'az-seekbtns';
+        var mk = function (code, label) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = label;
+            b.addEventListener('click', function (ev) {
+                ev.stopPropagation();
+                var st = uiState();
+                if (!st || !st.playerOpen || st.browseOver) return;
+                fireKey(code);
+            });
+            return b;
+        };
+        box.appendChild(mk(37, '−30'));
+        box.appendChild(mk(39, '+30'));
+        row.insertBefore(box, row.firstChild.nextSibling);
+    }
 
     /* вертикальные списки ui.js: массив узлов + индекс фокуса */
     var LIST_PAIRS = [
@@ -501,26 +583,66 @@
 
     /* свайп → стрелки: каждые SWIPE_STEP пикселей — одно нажатие */
     document.addEventListener('touchstart', function (e) {
+        seekDrag = null;
+        archiveFired = false;
         if (wheelOpen || !e.touches || e.touches.length !== 1) { touch = null; return; }
         var t = e.touches[0];
         touch = { x: t.clientX, y: t.clientY, lx: t.clientX, ly: t.clientY };
+        /* кнопки под полосой — не полоса: их слушает click */
+        if (e.target && e.target.closest && e.target.closest('button')) return;
+        var bar = seekBarAt(t.clientX, t.clientY);
+        if (bar) seekDrag = { x0: t.clientX, ratio: -1, moved: false };
     }, { passive: true });
 
     document.addEventListener('touchmove', function (e) {
-        if (!touch || !e.touches || !e.touches.length) return;
+        if (!e.touches || !e.touches.length) return;
         var t = e.touches[0];
+        /* палец на полосе прогресса — перемотка, а не листание */
+        if (seekDrag) {
+            var bar = seekBarAt(t.clientX, t.clientY) || document.getElementById('p-progress');
+            if (bar) {
+                var r = seekRatio(bar, t.clientX);
+                if (seekDrag.moved || Math.abs(t.clientX - seekDrag.x0) >= 8) {
+                    seekDrag.moved = true;
+                    seekDrag.ratio = r;
+                    seekPreview(r);
+                }
+            }
+            lastSwipeAt = Date.now();
+            if (e.cancelable) e.preventDefault();
+            return;
+        }
+        if (!touch) return;
         var dx = t.clientX - touch.lx, dy = t.clientY - touch.ly;
         var adx = Math.abs(dx), ady = Math.abs(dy);
         var steps;
+        var st = uiState();
         if (ady >= SWIPE_STEP && ady >= adx) {
+            /* вверх/вниз: в списке — фокус, в эфире — канал ▲▼ */
             steps = Math.floor(ady / SWIPE_STEP);
             for (var i = 0; i < steps; i++) fireKey(dy < 0 ? 40 : 38);   // палец вверх → фокус вниз
             touch.ly += (dy > 0 ? 1 : -1) * steps * SWIPE_STEP;
             touch.lx = t.clientX;
             lastSwipeAt = Date.now();
         } else if (adx >= SWIPE_STEP && adx > ady) {
-            var st = uiState();
-            if (st && st.playerOpen && !st.browseOver) { touch.lx = t.clientX; return; }  // в плеере горизонталь = перемотка, не мешаем
+            if (st && st.playerOpen && !st.browseOver) {
+                touch.ly = t.clientY;
+                if (window.Player && window.Player.isLive && window.Player.isLive()) {
+                    /* эфир: свайп вправо — программа канала с архивом (как PLAY на пульте);
+                       влево — ничего, чтобы случайный жест не переключал каналы */
+                    if (dx > SWIPE_ARCHIVE_PX && !archiveFired) { archiveFired = true; fireKey(415); }
+                    touch.lx = t.clientX;
+                    return;
+                }
+                /* фильм/архив: свайп вправо — вперёд, влево — назад (шаг растёт, как на пульте) */
+                steps = Math.floor(adx / SWIPE_SEEK_STEP);
+                if (steps > 0) {
+                    for (var k = 0; k < steps; k++) fireKey(dx < 0 ? 37 : 39);
+                    touch.lx += (dx > 0 ? 1 : -1) * steps * SWIPE_SEEK_STEP;
+                    lastSwipeAt = Date.now();
+                }
+                return;
+            }
             steps = Math.floor(adx / SWIPE_STEP);
             for (var j = 0; j < steps; j++) fireKey(dx < 0 ? 39 : 37);  // палец влево → фокус вправо
             touch.lx += (dx > 0 ? 1 : -1) * steps * SWIPE_STEP;
@@ -530,8 +652,12 @@
         if (Date.now() - lastSwipeAt < 50 && e.cancelable) e.preventDefault();   // список листает ui.js, а не сам WebView
     }, { passive: false });
 
-    document.addEventListener('touchend', function () { touch = null; }, { passive: true });
-    document.addEventListener('touchcancel', function () { touch = null; }, { passive: true });
+    document.addEventListener('touchend', function () {
+        if (seekDrag && seekDrag.moved && seekDrag.ratio >= 0) seekCommit(seekDrag.ratio);
+        seekDrag = null;
+        touch = null;
+    }, { passive: true });
+    document.addEventListener('touchcancel', function () { seekDrag = null; touch = null; }, { passive: true });
 
     /* ================= адрес на экране ожидания ================= */
 
@@ -594,6 +720,44 @@
         parts.push('ID: ' + (id ? 'ID-' + id : '—'));
         if (sdk || model) parts.push('Android ' + sdk + (model ? ' · ' + model : ''));
         d.textContent = parts.join('    ·    ');
+        paintPlayerDiag(d);
+    }
+
+    /* Строка о декодерах: есть ли FFmpeg-модуль, какие звуковые форматы он
+       декодирует программно и какие есть аппаратно (MediaCodec). По ней видно,
+       почему на конкретном устройстве нет звука у AC3/MP2. */
+    function paintPlayerDiag(after) {
+        var list = document.getElementById('settings-list');
+        if (!list || !list.parentNode || !B.playerDiagnostics) return;
+        var d = document.getElementById('az-diag-player');
+        if (!d) {
+            d = document.createElement('div');
+            d.id = 'az-diag-player';
+            d.className = 'az-diag';
+            if (after && after.parentNode === list.parentNode) list.parentNode.insertBefore(d, after.nextSibling);
+            else list.parentNode.insertBefore(d, list.nextSibling);
+        }
+        var j = null;
+        try { j = jparse(B.playerDiagnostics(), null); } catch (e) {}
+        if (!j) { d.textContent = ''; return; }
+        var parts = [];
+        parts.push('FFmpeg: ' + (j.ffmpeg ? ('✓ ' + (j.ffmpegVersion || '')) : '✗'));
+        var dec = j.ffmpegDecoders || {};
+        var sw = [], i, names = ['ac3', 'eac3', 'mp3', 'dca', 'aac', 'truehd', 'flac'];
+        var shown = ['AC3', 'EAC3', 'MP2', 'DTS', 'AAC', 'TrueHD', 'FLAC'];
+        for (i = 0; i < names.length; i++) sw.push(shown[i] + (dec[names[i]] ? '✓' : '✗'));
+        parts.push('звук sw: ' + sw.join(' '));
+        var mc = j.mediaCodec || {};
+        var hw = [], keys = [['audio/ac3', 'AC3'], ['audio/eac3', 'EAC3'], ['audio/mpeg-L2', 'MP2'], ['audio/vnd.dts', 'DTS']];
+        for (i = 0; i < keys.length; i++) {
+            var list2 = mc[keys[i][0]];
+            hw.push(keys[i][1] + ((list2 && list2.length) ? '✓' : '✗'));
+        }
+        parts.push('звук hw: ' + hw.join(' '));
+        var ai = j.audioInfo || {};
+        if (ai.mime) parts.push('сейчас: ' + (ai.codec || ai.mime) + (ai.decoder ? ' · ' + ai.decoder : '') + (ai.selected === false ? ' · нет декодера' : ''));
+        if (j.lastError) parts.push('ошибка: ' + String(j.lastError).substring(0, 80));
+        d.textContent = parts.join('    ·    ');
     }
 
     /* UI (js/ui.js) появляется позже этого файла — перехватываем после загрузки */
@@ -604,6 +768,33 @@
 
         var st = UI.state || {};
         ADDR = { mac: st.macKind === 'mac' ? (st.mac || '') : '', kind: st.macKind || 'mac', id: st.deviceId || (st.macKind === 'id' ? st.mac : '') || '' };
+
+        if (!IS_TV) {
+            try { document.body.classList.add('az-touch'); } catch (e0) {}
+            buildSeekButtons();
+            /* подсказка в панели плеера: как на телефоне перематывать и открыть архив */
+            var HINT_LIVE = {
+                ru: 'свайп вправо — программа и архив канала',
+                de: 'nach rechts wischen — Programm und Archiv',
+                en: 'swipe right — programme and archive'
+            };
+            var HINT_VOD = {
+                ru: 'полоса внизу — перемотка пальцем',
+                de: 'Leiste unten – mit dem Finger spulen',
+                en: 'bottom bar — drag to seek'
+            };
+            if (UI.openPlayer) {
+                var origOpenPlayer = UI.openPlayer;
+                UI.openPlayer = function (name, sub, media) {
+                    var r = origOpenPlayer.apply(UI, arguments);
+                    try {
+                        var h = document.getElementById('p-hint');
+                        if (h) h.innerHTML += ' · ' + pick(media && media.live ? HINT_LIVE : HINT_VOD);
+                    } catch (e1) {}
+                    return r;
+                };
+            }
+        }
 
         if (UI.setMac) {
             var origSet = UI.setMac;

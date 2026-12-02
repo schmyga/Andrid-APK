@@ -161,6 +161,7 @@ var I18N = (function () {
             'day.tomorrow': 'Завтра',
 
             'detail.loading': 'Загрузка серий…',
+            'detail.resume': 'Продолжить: {v}',
             'detail.seasons': 'Сезонов: {n}',
             'detail.unavailable': 'Серии недоступны',
             'detail.season': 'Сезон {n}',
@@ -221,6 +222,8 @@ var I18N = (function () {
             'osd.noEpg': 'Нет данных о передаче',
             'osd.channelNum': 'Канал {n}',
             'osd.audio': 'Звук: {name}',
+            'osd.codec': 'Формат: {v}',
+            'osd.noDecoder': 'нет декодера',
             'osd.aspect': 'Формат: {name}',
             'osd.aspectLetterbox': 'Оригинал',
             'osd.aspectFull': 'Растянуть',
@@ -388,6 +391,9 @@ var I18N = (function () {
             'day.tomorrow': 'Morgen',
 
             'detail.loading': 'Folgen werden geladen…',
+            'detail.resume': 'Fortsetzen: {v}',
+            'osd.codec': 'Format: {v}',
+            'osd.noDecoder': 'kein Decoder',
             'detail.seasons': 'Staffeln: {n}',
             'detail.unavailable': 'Folgen nicht verfügbar',
             'detail.season': 'Staffel {n}',
@@ -598,6 +604,8 @@ var I18N = (function () {
             'epg.unavailable': 'Guide unavailable',
             'epg.archiveTag': 'archive',
             'epg.noArchive': 'Archive is not available for this channel',
+            'osd.codec': 'Format: {v}',
+            'osd.noDecoder': 'no decoder',
             'epg.archiveOlder': 'This programme is no longer in the provider archive',
             'epg.startsAt': 'Programme starts at {time}',
             'epg.nowArchiveTag': 'from start',
@@ -615,6 +623,7 @@ var I18N = (function () {
             'day.tomorrow': 'Tomorrow',
 
             'detail.loading': 'Loading episodes…',
+            'detail.resume': 'Resume: {v}',
             'detail.seasons': 'Seasons: {n}',
             'detail.unavailable': 'Episodes unavailable',
             'detail.season': 'Season {n}',

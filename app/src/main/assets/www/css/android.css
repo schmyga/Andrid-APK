@@ -1,6 +1,7 @@
 /* AndrozonTV — стили только для Android. Подключается после css/app.css.
-   Содержит круглое меню цветных кнопок (долгое OK / долгое касание) и вторую
-   строку адреса на экране ожидания. Всё остальное оформление — общее с Tizen. */
+   Содержит круглое меню цветных кнопок (долгое OK / долгое касание), вторую
+   строку адреса на экране ожидания, ползунок перемотки и кнопки ±30 с в панели
+   плеера. Всё остальное оформление — общее с Tizen. */
 
 /* ---------- круглое меню цветных кнопок ---------- */
 /* Затемнение под меню: клик мимо круга закрывает его */
@@ -112,3 +113,35 @@
 /* ---------- WebView на Android: без подсветки касаний и контурной рамки ---------- */
 * { -webkit-tap-highlight-color: rgba(0,0,0,0); }
 *:focus { outline: none; }
+
+/* ---------- панель плеера: перемотка пальцем по полосе ---------- */
+/* Полоса толще и с ручкой на конце заполнения: на телефоне её ведут пальцем
+   (js/android.js), на пульте работает так же, как раньше. В эфире полоса —
+   индикатор текущей передачи, ручки нет. */
+#ov-player .p-progress {
+    position: relative; height: 24px; margin-top: 16px;
+    background: transparent; border-radius: 0; overflow: visible;
+}
+#ov-player .p-progress::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 9px; height: 6px;
+    background: rgba(255,255,255,.22); border-radius: 4px;
+}
+#ov-player .p-progress > div {
+    position: relative; height: 6px; margin-top: 9px; background: #d6cbbb; border-radius: 4px;
+}
+#ov-player .p-progress > div::after {
+    content: ''; position: absolute; right: -11px; top: -8px; width: 22px; height: 22px;
+    border-radius: 50%; background: #f1e9dc; box-shadow: 0 2px 8px rgba(0,0,0,.6);
+}
+#ov-player.live .p-progress > div::after { display: none; }
+
+/* Кнопки ◀ ▶ под полосой: только телефон (body.az-touch) и не в эфире */
+.az-seekbtns { display: none; align-items: center; }
+body.az-touch #ov-player.ui:not(.live) .az-seekbtns { display: flex; pointer-events: auto; }
+.az-seekbtns button {
+    min-width: 92px; height: 54px; margin: 0 10px; padding: 0 20px;
+    border-radius: 27px; border: 1px solid rgba(255,255,255,.28);
+    background: rgba(24,21,18,.72); color: #f5f0e8; font-size: 22px; font-weight: 700;
+    font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.az-seekbtns button:active { background: rgba(74,64,52,.95); border-color: #e8b54a; }

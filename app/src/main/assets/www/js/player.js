@@ -22,6 +22,7 @@ var Player = (function () {
         audioIndex: -1,
         audioLabel: '',
         audioAuto: true,
+        audioInfo: null,
         switching: false,
         switchAt: 0,
         tracks: [],
@@ -227,6 +228,7 @@ var Player = (function () {
         st.audioIndex = -1;
         st.audioLabel = '';
         st.audioAuto = true;
+        st.audioInfo = null;
         st.switching = false;
         st.switchAt = 0;
         st.tracks = [];
@@ -1175,6 +1177,11 @@ var Player = (function () {
 
     function audioLabel() { return st.audioLabel; }
 
+    /* Кодек/декодер текущей звуковой дорожки. Заполняет только Android-слой
+       (js/android.js → AndrozonNative.playerAudioInfo); на Tizen пусто. */
+    function audioInfo() { return st.audioInfo; }
+    function setAudioInfo(info) { st.audioInfo = info || null; }
+
     function cycleAspect() {
         st.aspect = (st.aspect + 1) % ASPECTS.length;
         window.U.storageSet('aspect', st.aspect);
@@ -1202,6 +1209,8 @@ var Player = (function () {
         audioTracks: audioTracks,
         cycleAudio: cycleAudio,
         audioLabel: audioLabel,
+        audioInfo: audioInfo,
+        setAudioInfo: setAudioInfo,
         cycleAspect: cycleAspect,
         aspect: aspect,
         hasAV: hasAV

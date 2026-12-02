@@ -1,6 +1,9 @@
 package de.androzon.tv
 
+import android.app.UiModeManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -8,6 +11,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -21,6 +25,12 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -29,6 +39,7 @@ import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import android.os.Build
 
 /**
  * Нативный плеер на Media3/ExoPlayer. Предоставляет тот же набор операций, что и
@@ -66,6 +77,10 @@ class NativePlayer(
     @Volatile var totalTracksJson: String = "[]"; private set
     @Volatile var currentStreamsJson: String = "[]"; private set
     @Volatile var videoSizeJson: String = ""; private set
+    /** Кодек/декодер текущей звуковой дорожки — значок «Формат: AC3 5.1 · FFmpeg» в панели. */
+    @Volatile var audioInfoJson: String = ""; private set
+    /** Последняя ошибка плеера (код + текст) — для диагностики в настройках. */
+    @Volatile var lastError: String = ""; private set
 
     /* ---- состояние главного потока ---- */
     private var trackRefs: List<TrackRef> = emptyList()
@@ -106,11 +121,15 @@ class NativePlayer(
         )
     }
 
-    /* Системные декодеры; если выбранный декодер не заводится на потоке — ExoPlayer
-       пробует следующий из списка (enableDecoderFallback). Когда в сборке есть модуль
-       :ffmpeg (ffmpeg/README.md), его программные декодеры — запасные для форматов,
-       которых нет в системе: MPEG audio L1/L2 (MP2), AC3/E-AC3, DTS, TrueHD, FLAC/ALAC… */
-    private val renderersFactory = DefaultRenderersFactory(context)
+    /* Декодеры: системные (MediaCodec); если выбранный декодер не заводится на потоке —
+       ExoPlayer пробует следующий из списка (enableDecoderFallback). Когда в сборке есть
+       модуль :ffmpeg (ffmpeg/README.md), его программные декодеры подключаются тоже:
+       MP2, AC3/E-AC3, DTS, TrueHD, FLAC/ALAC, AAC, MP3… На ТВ-приставке звук идёт
+       сначала через MediaCodec (там нужен passthrough Dolby/DTS в HDMI-ресивер),
+       а FFmpeg — запасной. На телефоне и планшете passthrough нет, поэтому звук
+       сначала декодирует FFmpeg (как VLC/SmartIPTV: «всё играет»), а MediaCodec —
+       запасной; видео в обоих случаях — сначала MediaCodec. */
+    private val renderersFactory = AzRenderersFactory(context, isTv(context))
         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         .setEnableDecoderFallback(true)
 
@@ -158,6 +177,7 @@ class NativePlayer(
 
         override fun onPlayerError(error: PlaybackException) {
             Log.w(TAG, "player error ${error.errorCodeName}: ${error.message}")
+            lastError = tizenErrorName(error)
             // Адрес без расширения могли принять не за тот тип контента —
             // одна попытка сыграть его как HLS (или наоборот, как обычный файл).
             if (!prepared && !fallbackDone && isContentTypeError(error)) {
@@ -194,6 +214,8 @@ class NativePlayer(
         videoSizeJson = ""
         totalTracksJson = "[]"
         currentStreamsJson = "[]"
+        audioInfoJson = ""
+        lastError = ""
         trackRefs = emptyList()
         startTicker()
         setMediaAndPrepare()
@@ -364,6 +386,66 @@ class NativePlayer(
         trackRefs = refs
         totalTracksJson = total.toString()
         currentStreamsJson = current.toString()
+        snapshotAudioInfo(tracks)
+    }
+
+    /* ---- звук: чем декодируется текущая дорожка ---- */
+
+    private fun snapshotAudioInfo(tracks: Tracks) {
+        val o = JSONObject()
+        var picked: Format? = null
+        var hasAudio = false
+        var selected = false
+        val groups = tracks.groups
+        for (g in 0 until groups.size) {
+            val group = groups[g]
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (t in 0 until group.length) {
+                hasAudio = true
+                val f = group.getTrackFormat(t)
+                if (group.isTrackSelected(t)) {
+                    if (!selected) { selected = true; picked = f }
+                } else if (picked == null) picked = f
+            }
+        }
+        val f = picked
+        if (f != null) {
+            o.put("mime", f.sampleMimeType ?: "")
+            o.put("codec", codecShort(f.sampleMimeType))
+            o.put("channels", f.channelCount.takeIf { it > 0 } ?: JSONObject.NULL)
+            o.put("sampleRate", f.sampleRate.takeIf { it > 0 } ?: JSONObject.NULL)
+            o.put("language", f.language ?: "")
+        } else {
+            o.put("mime", "")
+            o.put("codec", "")
+        }
+        /* selected=false при наличии аудиогрупп: ни один рендерер не поддерживает формат — звук не идёт */
+        o.put("selected", !hasAudio || selected)
+        val dec = activeAudioDecoder()
+        o.put("renderer", dec.first)
+        o.put("decoder", dec.second)
+        audioInfoJson = o.toString()
+    }
+
+    /** Активный аудио-рендерер (состояние ≠ disabled) и имя его декодера. */
+    private fun activeAudioDecoder(): Pair<String, String> {
+        try {
+            val renderers: Array<Renderer> = player.renderers
+            for (r in renderers) {
+                if (r.trackType != C.TRACK_TYPE_AUDIO) continue
+                val state = try { r.state } catch (e: Throwable) { Renderer.STATE_DISABLED }
+                if (state == Renderer.STATE_DISABLED) continue
+                val cls = r.javaClass.simpleName
+                val kind = if (cls.contains("Ffmpeg", true)) "ffmpeg" else "mediacodec"
+                if (r is MediaCodecRenderer) {
+                    val name = try { r.decoderName } catch (e: Throwable) { null }
+                    return Pair(kind, name ?: "")
+                }
+                return Pair(kind, "")
+            }
+        } catch (e: Throwable) {
+        }
+        return Pair("", "")
     }
 
     private fun snapshotSize(videoSize: VideoSize) {
@@ -372,6 +454,76 @@ class NativePlayer(
         o.put("width", videoSize.width)
         o.put("height", videoSize.height)
         videoSizeJson = o.toString()
+    }
+
+    private fun codecShort(mime: String?): String {
+        val m = (mime ?: "").lowercase(Locale.US)
+        return when {
+            m == "audio/ac3" -> "AC3"
+            m == "audio/eac3" || m == "audio/eac3-joc" -> "E-AC3"
+            m == "audio/ac4" -> "AC-4"
+            m == "audio/mpeg-l1" -> "MP1"
+            m == "audio/mpeg-l2" -> "MP2"
+            m == "audio/mpeg" -> "MP3"
+            m == "audio/mp4a-latm" || m == "audio/aac" -> "AAC"
+            m == "audio/vnd.dts" -> "DTS"
+            m == "audio/vnd.dts.hd; variant=lbr" -> "DTS Express"
+            m.startsWith("audio/vnd.dts") -> "DTS-HD"
+            m == "audio/opus" -> "Opus"
+            m == "audio/vorbis" -> "Vorbis"
+            m == "audio/flac" -> "FLAC"
+            m == "audio/alac" -> "ALAC"
+            m == "audio/amr-wb" -> "AMR-WB"
+            m == "audio/amr-nb" -> "AMR-NB"
+            m == "audio/truehd" -> "TrueHD"
+            m.startsWith("audio/g711") || m == "audio/raw" || m.startsWith("audio/pcm") -> "PCM"
+            m == "audio/wma" || m == "audio/x-ms-wma" -> "WMA"
+            mime.isNullOrBlank() -> ""
+            else -> (mime ?: "").substringAfter("audio/").uppercase(Locale.US).take(12)
+        }
+    }
+
+    /**
+     * Диагностика для экрана настроек: есть ли модуль FFmpeg и какие декодеры
+     * он собрал, какие звуковые форматы умеет аппарат (MediaCodec), что играет
+     * сейчас и какая была последняя ошибка. Вызывается из потока моста —
+     * только чтение снимков и списков декодеров, к плееру не обращается.
+     */
+    fun diagnostics(): String {
+        val o = JSONObject()
+        o.put("version", BuildConfig.WEB_VERSION)
+        o.put("device", Build.MODEL + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
+        var ffOk = false
+        var ffVersion = ""
+        val dec = JSONObject()
+        try {
+            val cls = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
+            ffOk = cls.getMethod("isAvailable").invoke(null) as Boolean
+            if (ffOk) ffVersion = cls.getMethod("getVersion").invoke(null) as String
+            val has = cls.getMethod("hasDecoder", String::class.java)
+            for (name in listOf("mp3", "ac3", "eac3", "dca", "mlp", "truehd", "aac", "flac", "alac", "opus", "vorbis", "amrnb", "amrwb", "pcm_mulaw", "pcm_alaw", "h264", "hevc")) {
+                dec.put(name, ffOk && (has.invoke(null, name) as Boolean))
+            }
+        } catch (e: Throwable) {
+            o.put("ffmpegError", e.toString())
+        }
+        o.put("ffmpeg", ffOk)
+        o.put("ffmpegVersion", ffVersion)
+        o.put("ffmpegDecoders", dec)
+        val mc = JSONObject()
+        for (mime in listOf("audio/ac3", "audio/eac3", "audio/mpeg-L2", "audio/vnd.dts", "audio/aac")) {
+            try {
+                val names = JSONArray()
+                for (info in MediaCodecUtil.getDecoderInfos(mime, false, false)) names.put(info.name)
+                mc.put(mime, names)
+            } catch (e: Throwable) {
+                mc.put(mime, JSONArray())
+            }
+        }
+        o.put("mediaCodec", mc)
+        o.put("audioInfo", try { JSONObject(audioInfoJson.ifEmpty { "{}" }) } catch (e: Throwable) { JSONObject() })
+        o.put("lastError", lastError)
+        return o.toString()
     }
 
     private fun isContentTypeError(e: PlaybackException): Boolean {
@@ -463,6 +615,40 @@ class NativePlayer(
         }
     }
 
+    /** ТВ-приставка (Android TV) — режим UiMode «television» или отсутствие сенсорного экрана. */
+    private fun isTv(ctx: Context): Boolean {
+        val um = ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (um?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        val pm = ctx.packageManager
+        return !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) ||
+            pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
+    /** Фабрика рендереров: на телефоне ставит программный аудио-рендерер FFmpeg первым. */
+    private class AzRenderersFactory(ctx: Context, private val ffmpegAudioFirst: Boolean) :
+        DefaultRenderersFactory(ctx) {
+        override fun buildAudioRenderers(
+            context: Context,
+            extensionRendererMode: Int,
+            mediaCodecSelector: MediaCodecSelector,
+            enableDecoderFallback: Boolean,
+            audioSink: AudioSink,
+            eventHandler: Handler,
+            eventListener: AudioRendererEventListener,
+            out: ArrayList<Renderer>
+        ) {
+            super.buildAudioRenderers(
+                context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback,
+                audioSink, eventHandler, eventListener, out
+            )
+            if (!ffmpegAudioFirst) return
+            val ff = out.firstOrNull { it.javaClass.name.contains("Ffmpeg", ignoreCase = true) } ?: return
+            out.remove(ff)
+            out.add(0, ff)
+            Log.i("AndrozonPlayer", "audio: FfmpegAudioRenderer first (phone), MediaCodec as fallback")
+        }
+    }
+
     companion object {
         private const val TAG = "AndrozonPlayer"
 
@@ -472,8 +658,8 @@ class NativePlayer(
         /** Пусть провайдер видит обычный клиент, а не голый HttpURLConnection. */
         val USER_AGENT: String = "AndrozonTV/" + BuildConfig.WEB_VERSION + " (Android; de.androzon.tv)"
 
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 20_000
         private const val TICK_MS = 500L
         private const val SEEK_STEP_MS = 30_000L
 

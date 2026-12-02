@@ -1965,6 +1965,38 @@ var App = (function () {
         U.storageSet('resume', map);
     }
 
+    /* Что смотреть дальше в сериале: последняя открытая серия, если она не
+       досмотрена, иначе следующая за последней просмотренной. Нет записей —
+       null (сериал ещё не начинали). */
+    function seriesResume(data) {
+        var seasons = (data && data.seasons) || [];
+        var last = null, lastWatched = null;
+        for (var i = 0; i < seasons.length; i++) {
+            var eps = seasons[i].episodes || [];
+            for (var j = 0; j < eps.length; j++) {
+                var info = resumeInfo(resumeKey(eps[j]));
+                if (!info || !info.pos || info.pos < 30000) continue;
+                var done = !!(info.dur && info.pos * 20 >= info.dur * 19);
+                var entry = { ep: eps[j], season: seasons[i].num, idx: i * 10000 + j, pos: info.pos, t: info.t || 0, done: done };
+                if (!last || entry.t >= last.t) last = entry;
+                if (done && (!lastWatched || entry.idx > lastWatched.idx)) lastWatched = entry;
+            }
+        }
+        if (!last) return null;
+        if (!last.done) return last;
+        /* последняя открытая досмотрена — берём следующую по порядку */
+        for (var k = 0; k < seasons.length; k++) {
+            var list = seasons[k].episodes || [];
+            for (var m = 0; m < list.length; m++) {
+                var idx = k * 10000 + m;
+                if (idx > lastWatched.idx && !isWatched(list[m])) {
+                    return { ep: list[m], season: seasons[k].num, idx: idx, pos: 0, t: lastWatched.t, done: false };
+                }
+            }
+        }
+        return null;
+    }
+
     /* Метка «просмотрено»: досмотрели минимум 95% */
     function isWatched(item) {
         if (!item) return false;
@@ -2140,6 +2172,14 @@ var App = (function () {
         return /\b(?:radio|радио|mp3|audio)\b/i.test(tag);
     }
 
+    /* Адреса потока для фильма/серии: провайдер может предложить запасные
+       (Media24: поток в корне хоста и под /json/c) — при ошибке пробуем следующий. */
+    function playVariantsFor(item) {
+        var v = state.provider && state.provider.streamVariants ? state.provider.streamVariants(item) : null;
+        if (!v || !v.length) v = [state.provider.streamUrl(item)];
+        return v;
+    }
+
     function playMovie(item, fromStart) {
         if (!item) return;
         state.catchupCtx = null;
@@ -2147,7 +2187,7 @@ var App = (function () {
         state.now = { key: key, live: false };
         var pos = fromStart ? 0 : getResume(key);
         UI.openPlayer(item.name, T('player.movie'), { icon: item.icon, live: false });
-        playVariants([state.provider.streamUrl(item)], { live: false, startAt: pos });
+        playVariants(playVariantsFor(item), { live: false, startAt: pos });
     }
 
     function playEpisode(ep, title, fromStart) {
@@ -2157,7 +2197,25 @@ var App = (function () {
         state.now = { key: key, live: false };
         var pos = fromStart ? 0 : getResume(key);
         UI.openPlayer(title || ep.title, T('player.episode'), { icon: ep.icon, live: false });
-        playVariants([state.provider.streamUrl(ep)], { live: false, startAt: pos });
+        playVariants(playVariantsFor(ep), { live: false, startAt: pos });
+    }
+
+    /* Перемотка пальцем по полосе (js/android.js): ratio 0..1 от начала.
+       В архиве с серверной перемоткой это переоткрывает поток с нужной секунды
+       через seekCatchupBy, в фильме — обычный seek. */
+    function seekToRatio(ratio) {
+        if (!window.Player || !window.Player.isActive()) return false;
+        ratio = Math.max(0, Math.min(1, Number(ratio) || 0));
+        if (isCatchupPlaying()) {
+            var cp = catchupProgress();
+            if (!cp || !(cp.duration > 0)) return false;
+            var targetRel = Math.max(0, Math.min(cp.duration - 2000, cp.duration * ratio));
+            return seekCatchupBy(targetRel - cp.position);
+        }
+        var d = window.Player.duration ? (window.Player.duration() || 0) : 0;
+        if (!(d > 0)) return false;
+        window.Player.seek(Math.max(0, Math.min(d - 1000, Math.floor(d * ratio))));
+        return true;
     }
 
     function fetchText(url, ms) {
@@ -3000,6 +3058,8 @@ var App = (function () {
         playEpisode: playEpisode,
         playCatchup: playCatchup,
         seekCatchupBy: seekCatchupBy,
+        seekToRatio: seekToRatio,
+        seriesResume: seriesResume,
         stopPlayer: stopPlayer,
         liveAdjacent: liveAdjacent,
         liveChannel: liveChannel,

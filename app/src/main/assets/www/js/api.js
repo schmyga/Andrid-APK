@@ -1658,8 +1658,10 @@ var API = (function () {
                 var ext = String(e.container_extension || 'mp4').replace(/^\./, '');
                 var num = parseInt(e.episode_num, 10) ||
                     m24EpisodeNum(String(e.title || ''), i + 1);
+                var eid = m24EpId(e, i);
+                if (!eid) continue;
                 var ep = {
-                    id: String(e.id || 'e' + i),
+                    id: eid,
                     num: num,
                     title: e.title || (U.tr('series.episode') + ' ' + (i + 1)),
                     ext: ext,
@@ -1694,9 +1696,11 @@ var API = (function () {
                 for (var j = 0; j < raw.length; j++) {
                     var e = raw[j];
                     if (!e) continue;
+                    var eid = m24EpId(e, j);
+                    if (!eid) continue;
                     var ext = String(e.container_extension || 'mp4').replace(/^\./, '');
                     var ep = {
-                        id: String(e.id),
+                        id: eid,
                         num: parseInt(e.episode_num, 10) || (j + 1),
                         title: e.title || (U.tr('series.episode') + ' ' + (j + 1)),
                         ext: ext,
@@ -1722,6 +1726,18 @@ var API = (function () {
         });
     };
 
+    /* id серии в ответе Xtream-совместимого портала: id, episode_id, stream_id;
+       вложенные объекты (мульти-стрим) — тоже id. Без id серию воспроизвести
+       нельзя — в списке её не показываем. */
+    function m24EpId(e, pos) {
+        var v = e.id;
+        if (v === undefined || v === null || v === '') v = e.episode_id;
+        if (v === undefined || v === null || v === '') v = e.stream_id;
+        if (v === undefined || v === null || v === '') return '';
+        v = String(v).replace(/^\s+|\s+$/g, '');
+        return /^[A-Za-z0-9_.-]{1,64}$/.test(v) ? v : '';
+    }
+
     M24Json.prototype.streamUrl = function (item) {
         if (!item) return '';
         if (item.url && /^https?:\/\//i.test(item.url)) return item.url;
@@ -1735,6 +1751,28 @@ var API = (function () {
             return this.base + '/series/' + k + '/' + k + '/' + encodeURIComponent(item.id) + '.' + ext;
         }
         return '';
+    };
+
+    /* Адреса потока по порядку проб: /json/c/… — как у Xtream-портала с тем же
+       путём, затем корень хоста (…/series/key/key/id.mp4): часть панелей
+       раздаёт фильмы из-под /json/c, а серии — из корня, и наоборот. */
+    M24Json.prototype.streamVariants = function (item) {
+        var out = [];
+        var url = this.streamUrl(item);
+        if (url) out.push(url);
+        if (item && item.kind && this.key && !(item.url && /^https?:\/\//i.test(item.url))) {
+            var ext = String(item.ext || 'mp4').replace(/^\./, '');
+            var k = enc(this.key);
+            var kind = item.kind === 'movie' ? 'movie' : (item.kind === 'episode' ? 'series' : '');
+            if (kind) {
+                var alt = this.origin() + '/' + kind + '/' + k + '/' + k + '/' + encodeURIComponent(item.id) + '.' + ext;
+                if (out.indexOf(alt) < 0) out.push(alt);
+            }
+        }
+        return out;
+    };
+    Media24.prototype.streamVariants = function (item) {
+        return [this.streamUrl(item)].filter(Boolean);
     };
 
     M24Json.prototype.catchupVariants = function () { return []; };

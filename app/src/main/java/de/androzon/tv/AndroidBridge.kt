@@ -117,6 +117,14 @@ class AndroidBridge(
     @JavascriptInterface
     fun playerVideoSize(): String = player.videoSizeJson
 
+    /** Кодек/декодер текущей звуковой дорожки (JSON) — значок в панели плеера. */
+    @JavascriptInterface
+    fun playerAudioInfo(): String = player.audioInfoJson
+
+    /** Диагностика декодеров (JSON): FFmpeg, MediaCodec, текущий звук, последняя ошибка. */
+    @JavascriptInterface
+    fun playerDiagnostics(): String = player.diagnostics()
+
     @JavascriptInterface
     fun playerSelectTrack(type: String, index: Int): Boolean = player.selectTrack(type, index)
 
