@@ -1,0 +1,42 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk.idsig
+*.aab
+*.apk
+!store/**/*.apk
+outputs/
+
+# Ключи подписи — никогда не коммитим (исключение — публичный ТЕСТОВЫЙ ключ, см. keystore/README.md)
+*.jks
+*.keystore
+*.p12
+*.pepk
+keystore.properties
+secrets/
+!keystore/androzon-test.p12
+
+# Python (вспомогательные скрипты)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ОС
+.DS_Store
+Thumbs.db
+
+# Node (tools/smoke ставит зависимости в свой node_modules/)
+node_modules/
+package-lock.json
+
+# FFmpeg: checkout исходников и собранные библиотеки внутри модуля (ffmpeg/README.md)
+ffmpeg/src/main/jni/ffmpeg/
+ffmpeg/.cxx/

@@ -1,0 +1,270 @@
+name: build
+
+# Сборка Android-приложения на GitHub: debug-APK (для теста на приставке/телефоне),
+# release-APK (RuStore, прямая установка) и release-AAB (Google Play).
+# Релиз подписывается ключом разработчика, если заданы секреты репозитория
+# (Settings → Secrets and variables → Actions):
+#   AZ_KEYSTORE_B64           — файл хранилища ключей (.p12/.jks) в base64
+#   AZ_KEYSTORE_TYPE          — pkcs12 (по умолчанию) или jks
+#   AZ_KEYSTORE_PASSWORD      — пароль хранилища
+#   AZ_KEYSTORE_ALIAS         — псевдоним ключа
+#   AZ_KEYSTORE_KEY_PASSWORD  — пароль ключа (если не задан — берётся пароль хранилища)
+# Без секретов release подписывается тестовым ключом keystore/androzon-test.p12 (см. keystore/README.md)
+# — годится только для теста. Как создать свой ключ: docs/BUILD.md (tools/make_keystore.py или keytool).
+#
+# Краткий отчёт о сборке (версии SDK, последние строки лога Gradle при ошибке)
+# пишется в Job Summary — его видно без скачивания логов.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # нужно job'у release (создание GitHub Release с APK/AAB по тегу v*)
+
+jobs:
+  build:
+    name: APK + AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "## SDK" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ANDROID_HOME: \`$ANDROID_HOME\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" > /dev/null 2>&1 || \
+              echo "- sdkmanager не смог доустановить platform 35 (AGP попробует сам)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- sdkmanager не найден — рассчитываем на предустановленный SDK" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" 2>/dev/null | tr '\n' ' ' | sed 's/^/- platforms\/build-tools: /' >> "$GITHUB_STEP_SUMMARY" || true
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Gradle (wrapper)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ключ подписи из секретов
+        env:
+          KEYSTORE_B64: ${{ secrets.AZ_KEYSTORE_B64 }}
+          KEYSTORE_TYPE: ${{ secrets.AZ_KEYSTORE_TYPE }}
+          KEYSTORE_PASSWORD: ${{ secrets.AZ_KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.AZ_KEYSTORE_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.AZ_KEYSTORE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/androzon-keystore.p12"
+            {
+              echo "AZ_KEYSTORE_PATH=$RUNNER_TEMP/androzon-keystore.p12"
+              echo "AZ_KEYSTORE_TYPE=${KEYSTORE_TYPE:-pkcs12}"
+              echo "AZ_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "AZ_KEYSTORE_ALIAS=$KEYSTORE_ALIAS"
+              echo "AZ_KEYSTORE_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            } >> "$GITHUB_ENV"
+            echo "## Подпись" >> "$GITHUB_STEP_SUMMARY"
+            echo "релиз подписан ключом из секретов репозитория" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # Секретов нет — подписываем ТЕСТОВЫМ ключом из репозитория (keystore/androzon-test.p12):
+            # подпись стабильна между сборками, поэтому обновление ставится поверх, а ID устройства
+            # (ANDROID_ID привязан к ключу подписи) не меняется. Для магазинов этот ключ не годится.
+            {
+              echo "AZ_KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore/androzon-test.p12"
+              echo "AZ_KEYSTORE_TYPE=pkcs12"
+              echo "AZ_KEYSTORE_PASSWORD=androzon-test"
+              echo "AZ_KEYSTORE_ALIAS=androzon-test"
+              echo "AZ_KEYSTORE_KEY_PASSWORD=androzon-test"
+            } >> "$GITHUB_ENV"
+            echo "::warning title=Подпись::Секреты AZ_KEYSTORE_* не заданы — release подписан ТЕСТОВЫМ ключом keystore/androzon-test.p12 (только для теста, не для магазинов)"
+            echo "## Подпись" >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠ секреты AZ_KEYSTORE_* не заданы — release подписан **тестовым** ключом keystore/androzon-test.p12 (только для теста, не для магазинов)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # FFmpeg-декодеры (MP2 — стандарт в немецком кабельном ТВ, AC3/E-AC3/DTS/TrueHD — в фильмах,
+      # FLAC/ALAC/Opus/Vorbis/AMR/PCM; программные H.264/HEVC — запасные для приставок без
+      # рабочих аппаратных декодеров): исходники Media3 1.5.1 лежат в ffmpeg/, сам FFmpeg (n6.0)
+      # клонируется и собирается NDK из SDK. Шаг необязательный: если не собрался — APK без
+      # этих декодеров (модуль :ffmpeg тогда не подключается). Так же устроен Smart IPTV
+      # (siptv.app): ExoPlayer/Media3 + media3-decoder-ffmpeg + RTSP/RTMP.
+      - name: Кэш FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg/src/main/jni/ffmpeg/android-libs
+          key: ${{ runner.os }}-ffmpeg-n6.0-arm-${{ hashFiles('ffmpeg/src/main/jni/build_ffmpeg.sh', 'ffmpeg/src/main/jni/CMakeLists.txt', '.github/workflows/build.yml') }}-v1
+
+      - name: FFmpeg-декодеры (MP2, AC3/E-AC3, DTS, TrueHD, FLAC, ALAC, Opus, Vorbis, AMR, PCM)
+        continue-on-error: true
+        run: |
+          set +e
+          {
+            NDK=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)
+            echo "NDK: $NDK"
+            if [ -z "$NDK" ]; then echo "ffmpeg exit code: 2"; exit 0; fi
+            # исходники FFmpeg нужны всегда (заголовки для JNI); библиотеки — из кэша, если есть
+            if [ ! -f ffmpeg/src/main/jni/ffmpeg/config.h ]; then
+              rm -rf ffmpeg/src/main/jni/ffmpeg
+              mkdir -p ffmpeg/src/main/jni
+              git clone -q --depth 1 --branch n6.0 https://github.com/FFmpeg/FFmpeg.git ffmpeg/src/main/jni/ffmpeg
+            fi
+            if [ -f ffmpeg/src/main/jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a ] && \
+               [ -f ffmpeg/src/main/jni/ffmpeg/android-libs/armeabi-v7a/libavcodec.a ]; then
+              echo "библиотеки FFmpeg взяты из кэша"
+              echo "ffmpeg exit code: 0"
+            else
+              bash ffmpeg/src/main/jni/build_ffmpeg.sh "$GITHUB_WORKSPACE/ffmpeg/src/main" "$NDK" linux-x86_64 21 \
+                mp3 ac3 eac3 dca mlp truehd flac alac opus vorbis amrnb amrwb pcm_mulaw pcm_alac aac \
+                h264 hevc
+              echo "ffmpeg exit code: $?"
+            fi
+          } 2>&1 | tee ffmpeg-build.log
+          code=$(grep -o 'ffmpeg exit code: [0-9]*' ffmpeg-build.log | tail -1 | awk '{print $4}')
+          code=${code:-1}
+          ls -la ffmpeg/src/main/jni/ffmpeg/android-libs/*/ 2>/dev/null | grep -E "lib.*\.a" | head -8 >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$code" -ne 0 ] || [ ! -f ffmpeg/src/main/jni/ffmpeg/android-libs/arm64-v8a/libavcodec.a ]; then
+            grep -iE "error|fatal|not found|No such|unknown option|does not exist" ffmpeg-build.log | head -8 | while IFS= read -r line; do
+              printf '::warning title=ffmpeg::%s\n' "$(printf '%s' "$line" | cut -c1-300 | sed 's/%/%25/g; s/\r//g')"
+            done
+            echo "::warning title=ffmpeg::FFmpeg-декодеры не собраны — APK без них (MP2/AC3/DTS могут остаться без звука)"
+            tail -25 ffmpeg-build.log >> "$GITHUB_STEP_SUMMARY"
+            rm -rf ffmpeg/src/main/jni/ffmpeg
+          else
+            echo "FFmpeg-декодеры: собраны (arm64-v8a, armeabi-v7a)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Веб-слой — дымовой тест (jsdom)
+        run: |
+          cd tools/smoke
+          set +e
+          {
+            node --version
+            npm install --no-audit --no-fund 2>&1 | tail -5
+            node smoke.js ../../app/src/main/assets/www
+            echo "smoke exit code: $?"
+          } 2>&1 | tee smoke.log
+          code=$(grep -o 'smoke exit code: [0-9]*' smoke.log | tail -1 | awk '{print $4}')
+          code=${code:-1}
+          set -e
+          grep -E "^PASS |^FAIL |TEST CRASH|FAILURES|ALL PASSED|npm (ERR|WARN)|Error" smoke.log >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$code" -ne 0 ]; then
+            grep -nE "^FAIL |TEST CRASH|FAILURES|npm ERR|Error|error" smoke.log | head -30 | while IFS= read -r line; do
+              printf '::error title=smoke::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
+            done
+            tail -40 smoke.log >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
+          fi
+          echo "PASS: $(grep -c '^PASS ' smoke.log) проверок" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Сборка
+        run: |
+          chmod +x gradlew
+          # шаг запускается с bash -e -o pipefail: снимаем -e, чтобы обработать ошибку самому
+          set +e
+          # сетевые сбои runner'а при загрузке зависимостей Gradle/Maven — повторяем до 3 раз
+          status=1
+          for attempt in 1 2 3; do
+            echo "=== попытка сборки $attempt ==="
+            ./gradlew --no-daemon --console=plain assembleDebug assembleRelease bundleRelease 2>&1 | tee gradle.log
+            status=${PIPESTATUS[0]}
+            [ "$status" -eq 0 ] && break
+            # повторяем только при сетевых сбоях (classpath/загрузка), а не при ошибке компиляции
+            grep -qE "configuration ':classpath'|Could not (GET|HEAD|download|parse|resolve all artifacts)|timed out|Connection reset|Temporary failure|UnknownHost|Unexpected end of file| (429|50[234]) |read timeout|Too Many Requests|Could not find (org\.jetbrains|com\.android)" gradle.log || break
+            sleep 30
+          done
+          set -e
+          echo "## Gradle" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "**Сборка завершилась с ошибкой ($status).**" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -nE "^e: |error:|Error:|FAILED|What went wrong|Caused by|Exception|> Task .* FAILED" gradle.log | head -80 >> "$GITHUB_STEP_SUMMARY"
+            echo "--- хвост лога ---" >> "$GITHUB_STEP_SUMMARY"
+            tail -60 gradle.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            # ошибки — аннотациями шага (видны через API без скачивания логов).
+            # GitHub показывает не больше 10 аннотаций на шаг, поэтому первыми идут
+            # строки компилятора Kotlin/Java («e: file…»), затем «What went wrong».
+            {
+              grep -E "(^|[^a-zA-Z])e: file|error:|FAILED|Caused by|What went wrong" gradle.log | sed 's/^[[:space:]]*//' | grep -v '^$' | head -12
+              awk '/What went wrong/{f=1} f{print; n++} n>=40{exit}' gradle.log | sed 's/^[[:space:]]*//' | grep -v '^$'
+              grep -nE -A3 "(^|[^a-zA-Z])e: |error:|warning: \[|FAILED|Exception" gradle.log | head -60
+            } | sed 's#file:///home/runner/work/Andrid-APK/Andrid-APK/##' | awk '!seen[$0]++' | head -70 | while IFS= read -r line; do
+              printf '::error title=gradle::%s\n' "$(printf '%s' "$line" | cut -c1-400 | sed 's/%/%25/g; s/\r//g')"
+            done
+            exit "$status"
+          fi
+          grep -E "^w: " gradle.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          ls -la app/build/outputs/apk/debug app/build/outputs/apk/release app/build/outputs/bundle/release >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Артефакты
+        uses: actions/upload-artifact@v4
+        with:
+          name: AndrozonTV-android
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
+  # Релиз по тегу v*: GitHub Release с готовыми APK/AAB — постоянная ссылка для
+  # установки на телефон/приставку (артефакт Actions живёт 90 дней).
+  release:
+    name: GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AndrozonTV-android
+          path: out
+      - name: Создать релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}   # без checkout: gh иначе ищет репозиторий через git
+          AZ_KEYSTORE_B64: ${{ secrets.AZ_KEYSTORE_B64 }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          VER="${TAG#v}"
+          if [ -n "$AZ_KEYSTORE_B64" ]; then SIGN_NOTE="release подписан ключом разработчика"
+          else SIGN_NOTE="release подписан ТЕСТОВЫМ ключом (keystore/androzon-test.p12) — только для теста, не для магазинов"; fi
+          # download-artifact сохраняет структуру путей (apk/debug/…, apk/release/…, bundle/release/…)
+          ls -laR out
+          files=$(find out -type f \( -name '*.apk' -o -name '*.aab' \))
+          if [ -z "$files" ]; then echo "::error title=release::в артефакте нет APK/AAB"; exit 1; fi
+          {
+            echo "AndrozonTV $VER — Android (телефон и Android TV)."
+            echo
+            echo "* **app-release.apk** — устанавливать на телефон и приставку"
+            echo "* app-debug.apk — отладочная сборка (то же + логи)"
+            echo "* app-release.aab — bundle для Google Play"
+            echo
+            echo "Подпись: $SIGN_NOTE"
+            echo
+            echo "Передача MAC/ID провайдеру: экран ожидания → «MAC-адрес устройства». Цветные кнопки пульта: долгое нажатие OK / долгое касание экрана."
+          } > notes.md
+          set +e
+          gh release create "$TAG" $files --title "AndrozonTV $VER" --notes-file notes.md --latest 2>&1 | tee rel.log
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -ne 0 ]; then
+            grep -iE "error|fail|no such|not found" rel.log | head -5 | while IFS= read -r line; do
+              printf '::error title=release::%s\n' "$(printf '%s' "$line" | cut -c1-300)"
+            done
+            exit "$code"
+          fi

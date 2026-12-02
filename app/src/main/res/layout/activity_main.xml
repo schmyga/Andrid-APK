@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Два слоя: снизу видео (Media3 PlayerView), сверху прозрачный WebView с
+     интерфейсом AndrozonTV. Пока идёт воспроизведение, веб-слой становится
+     прозрачным (class="playing") и видео видно насквозь — как AVPlay на Tizen. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/az_black"
+    android:keepScreenOn="false">
+
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/player_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:auto_show="false"
+        app:hide_on_touch="false"
+        app:resize_mode="fit"
+        app:shutter_background_color="@color/az_black"
+        app:surface_type="surface_view"
+        app:use_controller="false" />
+
+    <WebView
+        android:id="@+id/web_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+</FrameLayout>

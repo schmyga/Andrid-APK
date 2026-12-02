@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Полноэкранная тёмная тема без ActionBar; системные панели скрываются в коде -->
+    <style name="Theme.AndrozonTV" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/az_black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="o_mr1">shortEdges</item>
+        <item name="android:colorPrimaryDark">@color/az_dark</item>
+        <item name="android:statusBarColor">@color/az_black</item>
+        <item name="android:navigationBarColor">@color/az_black</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
