@@ -5,6 +5,28 @@ var EPG = (function () {
     var cache = {};
     var pending = {};
 
+    /* Старые WebKit-сборки некоторых Tizen-телевизоров объявляют Uint8Array,
+       но не дают subarray. Он нужен не только нашему потоковому разборщику,
+       но и внутри pako; локальной замены в одном месте поэтому недостаточно. */
+    if (window.Uint8Array && !window.Uint8Array.prototype.subarray) {
+        window.Uint8Array.prototype.subarray = function (start, end) {
+            var len = this.length >>> 0;
+            var from = start === undefined ? 0 : Number(start);
+            var to = end === undefined ? len : Number(end);
+            if (from < 0) from = Math.max(len + from, 0);
+            else from = Math.min(from, len);
+            if (to < 0) to = Math.max(len + to, 0);
+            else to = Math.min(to, len);
+            if (to < from) to = from;
+            if (this.buffer) {
+                return new window.Uint8Array(this.buffer, (this.byteOffset || 0) + from, to - from);
+            }
+            var out = new window.Uint8Array(to - from);
+            for (var i = from; i < to; i++) out[i - from] = this[i];
+            return out;
+        };
+    }
+
     function utf8Decode(bytes) {
         if (window.TextDecoder) {
             try { return new TextDecoder('utf-8').decode(bytes); } catch (e) {}
@@ -339,10 +361,33 @@ var EPG = (function () {
         return finishMap(map, chs.names, chs.icons, chs.idNames);
     }
 
+    function sliceBytes(bytes, start, end) {
+        if (bytes.subarray) return bytes.subarray(start, end);
+        if (bytes.slice) return bytes.slice(start, end);
+        if (bytes.buffer && bytes.buffer.slice) {
+            var base = bytes.byteOffset || 0;
+            return new Uint8Array(bytes.buffer.slice(base + start, base + end));
+        }
+        var out = new Uint8Array(end - start);
+        for (var i = 0; i < end - start; i++) out[i] = bytes[start + i];
+        return out;
+    }
+
     /* Большой XMLTV (десятки мегабайт в gzip, сотни после распаковки) нельзя
-       разворачивать в строку и разбирать синхронно на телевизоре. Распаковываем
-       и разбираем порциями через setTimeout, не блокируя главный поток. */
+       разворачивать в строку и разбирать синхронно на телевизоре. Для компактных
+       ответов (< 512 КБ gzip — ответы портала epg.php) распаковываем сразу за 5–15 мс
+       надёжным pako.inflate без потоковой нарезки, а огромные прямые гиды
+       (> 512 КБ gzip) разбираем порциями через setTimeout. */
     function parseXmltvStreamAsync(bytes, from, to, want) {
+        if (window.pako && bytes.length <= 524288) {
+            try {
+                var smallText = window.pako.inflate(bytes, { to: 'string' });
+                if (smallText.length <= 131072 && (!want || !want.length)) {
+                    return Promise.resolve(parseXmltv(smallText, from, to));
+                }
+                return parseXmltvAsync(smallText, from, to, want);
+            } catch (eSmall) {}
+        }
         if (!window.pako || !window.pako.Inflate) {
             var text = window.pako ? window.pako.inflate(bytes, { to: 'string' }) : utf8Decode(bytes);
             return parseXmltvAsync(text, from, to, want);
@@ -400,7 +445,7 @@ var EPG = (function () {
                     handleBlock(buf.substring(at, e), isCh);
                     pos = e + close.length;
                 }
-                if (pos > 65536) buf = buf.substring(pos);
+                if (pos > 0) buf = buf.substring(pos);
             }
 
             var inf = new window.pako.Inflate({ to: 'string', chunkSize: 65536 });
@@ -413,7 +458,7 @@ var EPG = (function () {
                 try {
                     while (offset < bytes.length) {
                         var end = Math.min(offset + stepBytes, bytes.length);
-                        inf.push(bytes.subarray(offset, end), end >= bytes.length);
+                        inf.push(sliceBytes(bytes, offset, end), end >= bytes.length);
                         offset = end;
                         if (inf.err) {
                             reject(new Error(inf.msg || 'inflate'));
@@ -426,7 +471,14 @@ var EPG = (function () {
                     }
                     resolve(finishMap(map, names, icons, idNames));
                 } catch (err) {
-                    reject(err);
+                    /* страховка для старых движков Tizen: если потоковая распаковка
+                       споткнулась, пробуем цельный pako.inflate */
+                    try {
+                        var fullText = window.pako.inflate(bytes, { to: 'string' });
+                        parseXmltvAsync(fullText, from, to, want).then(resolve, reject);
+                    } catch (e2) {
+                        reject(err);
+                    }
                 }
             }
             setTimeout(pump, 0);
@@ -486,7 +538,7 @@ var EPG = (function () {
                 handleBlock(buf.substring(at, e), isCh);
                 pos = e + close.length;
             }
-            if (pos > 65536) buf = buf.substring(pos);
+            if (pos > 0) buf = buf.substring(pos);
         }
 
         if (!window.pako || !window.pako.Inflate) {

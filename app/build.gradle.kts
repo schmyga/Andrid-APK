@@ -8,9 +8,9 @@ plugins {
 /**
  * Версия приложения. Одна нумерация с Tizen-виджетом (js/config.js → ANDROZON.version),
  * чтобы портал (update.php) корректно сравнивал версии обеих платформ.
- * versionCode = major*10000 + minor*100 + patch  (1.5.28 → 10528).
+ * versionCode = major*10000 + minor*100 + patch  (1.5.29 → 10529).
  */
-val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.28"
+val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.29"
 val appVersionCode: Int = run {
     val parts = appVersionName.split('.').map { it.trim().toIntOrNull() ?: 0 }
     val major = parts.getOrElse(0) { 1 }

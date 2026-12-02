@@ -27,8 +27,10 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
@@ -40,6 +42,7 @@ import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import android.os.Build
 
 /**
@@ -71,6 +74,7 @@ class NativePlayer(
     private val emit: (name: String, value: String?) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val appContext: Context = context.applicationContext
 
     /* ---- снимки состояния для синхронного моста (читаются с потока JavaBridge) ---- */
     @Volatile var positionMs: Long = 0; private set
@@ -513,6 +517,9 @@ class NativePlayer(
         val o = JSONObject()
         o.put("version", BuildConfig.WEB_VERSION)
         o.put("device", Build.MODEL + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
+        val tv = isTv(appContext)
+        o.put("tv", tv)
+        o.put("audioPolicy", if (tv) "mediacodec-first" else "ffmpeg-first")
         var ffOk = false
         var ffVersion = ""
         val dec = JSONObject()
@@ -644,7 +651,8 @@ class NativePlayer(
             pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     }
 
-    /** Фабрика рендереров: на телефоне ставит программный аудио-рендерер FFmpeg первым. */
+    /** Фабрика рендереров: на телефоне звук идёт через FFmpeg для всех форматов,
+        которые он декодирует; аппаратный декодер — запасной. */
     @androidx.annotation.OptIn(UnstableApi::class)
     private class AzRenderersFactory(ctx: Context, private val ffmpegAudioFirst: Boolean) :
         DefaultRenderersFactory(ctx) {
@@ -662,11 +670,73 @@ class NativePlayer(
                 context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback,
                 audioSink, eventHandler, eventListener, out
             )
-            if (!ffmpegAudioFirst) return
-            val ff = out.firstOrNull { it.javaClass.name.contains("Ffmpeg", ignoreCase = true) } ?: return
-            out.remove(ff)
+            val ffIndex = out.indexOfFirst { it.javaClass.name.contains("Ffmpeg", ignoreCase = true) }
+            if (!ffmpegAudioFirst || ffIndex < 0) return   // модуля FFmpeg нет в сборке — как было
+            /* Трек-селектор Media3 всегда предпочитает аппаратный декодер
+               (usesPrimaryDecoder/usesHardwareAcceleration в AudioTrackInfo), поэтому
+               одним порядком рендереров FFmpeg не выбрать: для форматов, которые он
+               декодирует, аппаратный аудио-рендерер «не умеет». Иначе выходило
+               «AAC · c2.aac.decoder» — а звук на таких потоках молчит. */
+            val mcIndex = out.indexOfFirst { it is MediaCodecAudioRenderer }
+            if (mcIndex >= 0) {
+                out[mcIndex] = AzMediaCodecAudioRenderer(
+                    context, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink
+                )
+            }
+            val ff = out.removeAt(ffIndex)
             out.add(0, ff)
-            Log.i("AndrozonPlayer", "audio: FfmpegAudioRenderer first (phone), MediaCodec as fallback")
+            Log.i("AndrozonPlayer", "audio: FFmpeg first (phone) for " + AzMediaCodecAudioRenderer.FFMPEG_CODECS.keys.joinToString(" "))
+        }
+    }
+
+    /** Аппаратный звук: для кодеков из FFmpeg-модуля отвечает «формат не поддерживается». */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private class AzMediaCodecAudioRenderer(
+        context: Context,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler?,
+        eventListener: AudioRendererEventListener?,
+        audioSink: AudioSink
+    ) : MediaCodecAudioRenderer(
+        context, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink
+    ) {
+        override fun supportsFormat(mediaCodecSelector: MediaCodecSelector, format: Format): Int {
+            val mime = format.sampleMimeType?.lowercase(Locale.US) ?: ""
+            if (mime.isNotEmpty() && ffmpegDecodes(mime)) {
+                return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE)
+            }
+            return super.supportsFormat(mediaCodecSelector, format)
+        }
+
+        companion object {
+            /* MIME → имя декодера FFmpeg (как в FfmpegAudioRenderer.getCodecName) */
+            val FFMPEG_CODECS: Map<String, String> = mapOf(
+                "audio/aac" to "aac", "audio/mp4a-latm" to "aac",
+                "audio/mpeg" to "mp3", "audio/mpeg-l1" to "mp3", "audio/mpeg-l2" to "mp3",
+                "audio/ac3" to "ac3", "audio/eac3" to "eac3", "audio/eac3-joc" to "eac3",
+                "audio/vnd.dts" to "dca", "audio/vnd.dts.hd" to "dca",
+                "audio/truehd" to "mlp",
+                "audio/flac" to "flac", "audio/alac" to "alac",
+                "audio/opus" to "opus", "audio/vorbis" to "vorbis",
+                "audio/amr-nb" to "amrnb", "audio/amr-wb" to "amrwb",
+                "audio/g711-alaw" to "pcm_alaw", "audio/g711-mlaw" to "pcm_mulaw"
+            )
+            private val cache = ConcurrentHashMap<String, Boolean>()
+
+            /** Модуль FFmpeg в сборке и в нём есть декодер для этого MIME. */
+            fun ffmpegDecodes(mime: String): Boolean {
+                val codec = FFMPEG_CODECS[mime] ?: return false
+                return cache.getOrPut(codec) {
+                    try {
+                        val cls = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
+                        val available = cls.getMethod("isAvailable").invoke(null) as Boolean
+                        available && (cls.getMethod("hasDecoder", String::class.java).invoke(null, codec) as Boolean)
+                    } catch (e: Throwable) {
+                        false
+                    }
+                }
+            }
         }
     }
 

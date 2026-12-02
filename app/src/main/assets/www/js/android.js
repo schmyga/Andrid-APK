@@ -415,6 +415,28 @@
     var touch = null, lastSwipeAt = 0;
     var seekDrag = null;          // перемотка пальцем по полосе: { x0, ratio, moved }
     var archiveFired = false;     // свайп вправо в эфире срабатывает один раз за жест
+    var lastTouchAt = 0;          // последнее касание (нативный скролл списка — только при касании)
+    var suppressSyncUntil = 0;    // после стрелок от свайпа фокус списка не «догоняет» прокрутку
+
+    /* Ближайший прокручиваемый предок — список, который WebView катает сам. */
+    function scrollableAt(el) {
+        var node = el;
+        while (node && node !== document.body && node !== document) {
+            if (node.scrollHeight > node.clientHeight + 2) {
+                var cs = window.getComputedStyle ? window.getComputedStyle(node) : null;
+                if (cs && /auto|scroll/.test(cs.overflowY)) return node;
+            }
+            node = node.parentNode;
+        }
+        return null;
+    }
+
+    /* dy < 0 — палец вверх (список едет вниз). */
+    function canScroll(box, dy) {
+        if (!box) return false;
+        if (dy < 0) return box.scrollTop + box.clientHeight < box.scrollHeight - 2;
+        return box.scrollTop > 2;
+    }
 
     /* Полоса прогресса в панели плеера: на телефоне её ведут пальцем (как
        ползунок). Пока панель спрятана (нет класса ui) или идёт эфир (класс
@@ -575,6 +597,15 @@
                 return;
             }
         }
+        /* карточка «логотип · канал · что идёт» в панели плеера: касание —
+           программа канала с архивом (как PLAY на пульте) */
+        if (st.playerOpen && !st.browseOver && !st.supportOpen && !st.pauseOpen && !st.exitOpen &&
+            t && t.closest && t.closest('#ov-player .p-media')) {
+            var ovP = document.getElementById('ov-player');
+            if (!ovP || !ovP.classList.contains('live')) return;
+            fireKey(415);
+            return;
+        }
         /* во время просмотра (видео без списка): касание = OK — список каналов */
         if (!st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen) return;
         if (t && t.closest && t.closest('button, a, input, .tile, .item, .sitem, .key, .langbtn, .exit-btn, .tab, .row, #az-wheel')) return;
@@ -588,10 +619,14 @@
         if (wheelOpen || !e.touches || e.touches.length !== 1) { touch = null; return; }
         var t = e.touches[0];
         touch = { x: t.clientX, y: t.clientY, lx: t.clientX, ly: t.clientY };
+        lastTouchAt = Date.now();
         /* кнопки под полосой — не полоса: их слушает click */
         if (e.target && e.target.closest && e.target.closest('button')) return;
         var bar = seekBarAt(t.clientX, t.clientY);
         if (bar) seekDrag = { x0: t.clientX, ratio: -1, moved: false };
+        /* список под пальцем WebView прокручивает сам — свайп листает его
+           стрелками только у края (см. touchmove) */
+        if (!seekDrag) touch.scroll = scrollableAt(e.target);
     }, { passive: true });
 
     document.addEventListener('touchmove', function (e) {
@@ -618,8 +653,24 @@
         var steps;
         var st = uiState();
         if (ady >= SWIPE_STEP && ady >= adx) {
-            /* вверх/вниз: в списке — фокус, в эфире — канал ▲▼ */
+            /* вверх/вниз: в списке — фокус, в эфире — канал ▲▼.
+               Список под пальцем прокручивается сам (нативный скролл), а фокус за
+               ним следует (UI.syncScroll); стрелки — только у края списка, иначе он
+               и едет, и листается, и «прыгает» к началу */
+            if (touch.scroll && canScroll(touch.scroll, dy)) {
+                touch.ly = t.clientY;
+                touch.lx = t.clientX;
+                lastTouchAt = Date.now();
+                return;
+            }
             steps = Math.floor(ady / SWIPE_STEP);
+            /* у нижнего края: сначала фокус в конец страницы и сразу дальше —
+               на следующую страницу (в сетке — строками) */
+            if (dy < 0 && touch.scroll && touch.scroll.id === 'items' && st &&
+                st.zone === 'items' && st.view && st.view.length) {
+                steps += Math.ceil(((st.view.length - 1) - st.itemIdx) / (st.cols || 1));
+            }
+            suppressSyncUntil = Date.now() + 400;
             for (var i = 0; i < steps; i++) fireKey(dy < 0 ? 40 : 38);   // палец вверх → фокус вниз
             touch.ly += (dy > 0 ? 1 : -1) * steps * SWIPE_STEP;
             touch.lx = t.clientX;
@@ -656,8 +707,18 @@
         if (seekDrag && seekDrag.moved && seekDrag.ratio >= 0) seekCommit(seekDrag.ratio);
         seekDrag = null;
         touch = null;
+        lastTouchAt = Date.now();
     }, { passive: true });
     document.addEventListener('touchcancel', function () { seekDrag = null; touch = null; }, { passive: true });
+
+    /* Нативный скролл списка пальцем: фокус идёт за прокруткой (ui.js syncScroll) —
+       пока идёт касание или чуть после него, и не сразу после стрелок от свайпа. */
+    document.addEventListener('scroll', function (e) {
+        var box = e.target;
+        if (!box || !box.children || !box.children.length) return;
+        if (Date.now() < suppressSyncUntil || Date.now() - lastTouchAt > 800) return;
+        if (window.UI && UI.syncScroll) UI.syncScroll(box);
+    }, true);
 
     /* ================= адрес на экране ожидания ================= */
 
@@ -754,8 +815,9 @@
             hw.push(keys[i][1] + ((list2 && list2.length) ? '✓' : '✗'));
         }
         parts.push('звук hw: ' + hw.join(' '));
+        if (j.audioPolicy) parts.push('порядок: ' + (j.audioPolicy === 'ffmpeg-first' ? 'сначала FFmpeg, потом MediaCodec' : 'сначала MediaCodec (ТВ), FFmpeg запасной'));
         var ai = j.audioInfo || {};
-        if (ai.mime) parts.push('сейчас: ' + (ai.codec || ai.mime) + (ai.decoder ? ' · ' + ai.decoder : '') + (ai.selected === false ? ' · нет декодера' : ''));
+        if (ai.mime) parts.push('сейчас: ' + (ai.codec || ai.mime) + (ai.renderer ? ' · ' + (ai.renderer === 'ffmpeg' ? 'FFmpeg' : (ai.decoder || 'MediaCodec')) : (ai.decoder ? ' · ' + ai.decoder : '')) + (ai.selected === false ? ' · нет декодера' : ''));
         if (j.lastError) parts.push('ошибка: ' + String(j.lastError).substring(0, 80));
         d.textContent = parts.join('    ·    ');
     }
@@ -774,9 +836,9 @@
             buildSeekButtons();
             /* подсказка в панели плеера: как на телефоне перематывать и открыть архив */
             var HINT_LIVE = {
-                ru: 'свайп вправо — программа и архив канала',
-                de: 'nach rechts wischen — Programm und Archiv',
-                en: 'swipe right — programme and archive'
+                ru: 'свайп вправо или касание карточки канала — программа и архив',
+                de: 'nach rechts wischen oder Kanalkarte antippen — Programm und Archiv',
+                en: 'swipe right or tap the channel card — programme and archive'
             };
             var HINT_VOD = {
                 ru: 'полоса внизу — перемотка пальцем',

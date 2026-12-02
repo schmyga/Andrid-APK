@@ -388,6 +388,57 @@ function check(name, cond, extra) {
     W.UI.closePlayer();
   }
 
+  // --- телефон: список прокручивается пальцем сам — фокус идёт за прокруткой ---
+  {
+    const S6 = W.UI.state;
+    const box = document.getElementById('items');
+    S6.view = Array.from({ length: 250 }, (_, i) => ({ id: 'k' + i, name: 'Канал ' + (i + 1), num: String(i + 1) }));
+    S6.tab = 'live'; S6.cols = 1; S6.itemIdx = 0; S6.page = 0; S6.zone = 'items'; S6.browseOver = false; S6.playerOpen = false;
+    S6.screen = 'browse'; S6.movieOpen = false; S6.detailOpen = false; S6.epgOpen = false; S6.searchOpen = false; S6.catsOpen = false; S6.exitOpen = false;
+    document.body.classList.remove('boot');
+    box.innerHTML = '';
+    for (let i = 0; i < 100; i++) { const r = document.createElement('div'); r.className = 'row'; r.setAttribute('data-i', String(i)); r.textContent = 'Канал ' + (i + 1); box.appendChild(r); }
+    box.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 });
+    const rows = Array.from(box.children);
+    const layout = () => { for (const r of rows) { const i = parseInt(r.getAttribute('data-i'), 10); r.getBoundingClientRect = () => ({ top: i * 88 - box.scrollTop, bottom: i * 88 - box.scrollTop + 88 }); } };
+    box.scrollTop = 0; layout();
+    const mkT = (type) => { const ev = new window.Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [{ clientX: 500, clientY: 500 }] }); Object.defineProperty(ev, 'target', { value: rows[0] }); return ev; };
+    document.dispatchEvent(mkT('touchstart'));          // палец на списке
+    box.scrollTop = 88 * 30; layout();                    // прокрутили нативно на 30 строк
+    box.dispatchEvent(new window.Event('scroll'));
+    check('нативный скролл списка: фокус переехал к 30-й строке', S6.itemIdx === 30 && S6.zone === 'items', S6.itemIdx);
+    check('строка 30 подсвечена', !!box.querySelector('.focused') && box.querySelector('.focused').getAttribute('data-i') === '30');
+    // теперь стрелка вниз с пульта идёт от видимой позиции, а не от старого фокуса
+    W.__azKey(40);
+    check('DOWN после прокрутки — следующая строка (31)', S6.itemIdx === 31, S6.itemIdx);
+    document.dispatchEvent(mkT('touchend'));
+    box.scrollTop = 0;
+  }
+
+  // --- телефон: касание карточки «канал · что идёт» в панели плеера → программа/архив ---
+  {
+    const S7 = W.UI.state;
+    const origLive = W.App.liveChannel;
+    W.App.liveChannel = () => ({ id: 'c1', name: 'Канал 1', archive: 7 });
+    S7.epgOpen = false; S7.browseOver = false; S7.supportOpen = false; S7.pauseOpen = false; S7.exitOpen = false;
+    S7.playerOpen = true;
+    W.UI.openPlayer('Канал 1', '', { live: true });
+    W.Player.stop();
+    await sleep(50);
+    const pl = W.Player.play('http://example.test/live/1.m3u8', { live: true }).catch(() => {});
+    await sleep(50);
+    W.__azPlayerEvent('prepared');
+    const card = document.querySelector('#ov-player .p-media');
+    void pl;
+    check('карточка канала в панели есть', !!card);
+    card.click();
+    check('касание карточки → программа канала (S.epgOpen)', S7.epgOpen === true, S7.epgOpen);
+    W.__azKey(10009);
+    await sleep(30);
+    W.App.liveChannel = origLive;
+    W.UI.closePlayer();
+  }
+
   // --- выход ---
   W.App.exit();
   check('exit уходит в мост', calls.some((c) => c[0] === 'exit'));

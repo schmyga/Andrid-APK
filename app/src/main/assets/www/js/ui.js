@@ -258,6 +258,65 @@ var UI = (function () {
         if (cont) scrollInto(cont, node);
     }
 
+    /* Телефон: список прокручивается пальцем сам (нативный скролл WebView),
+       поэтому фокус идёт за прокруткой — иначе первое же нажатие стрелки или
+       касание строки возвращает список к старому фокусу («прыжок к началу»).
+       Вызывает js/android.js по событию scroll, пока идёт касание. */
+    function firstVisible(box, nodes) {
+        var base = box.getBoundingClientRect().top;
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (n && n.getBoundingClientRect().bottom - base > 8) return i;
+        }
+        return -1;
+    }
+
+    function syncScroll(box) {
+        if (!box || S.screen !== 'browse' || S.exitOpen || S.failSplashOn) return;
+        if (box.id === 'items') {
+            if (S.movieOpen || S.detailOpen || S.epgOpen || S.searchOpen || S.catsOpen || S.supportOpen) return;
+            var rows = box.children;
+            if (!rows.length || !S.view.length) return;
+            var best = firstVisible(box, rows);
+            if (best < 0) return;
+            var idx = parseInt(rows[best].getAttribute('data-i'), 10);
+            if (isNaN(idx) || idx >= S.view.length) return;
+            if (S.cols > 1) idx = Math.floor(idx / S.cols) * S.cols;
+            if (idx === S.itemIdx && S.zone === 'items') return;
+            S.itemIdx = idx;
+            S.zone = 'items';
+            focusOn(rows[best], null);
+            renderInfo();
+            updateHint();
+            if (S.tab === 'live') focusEpgDebounced();
+            return;
+        }
+        if (box.id === 'cat-list') {
+            var cats = qsa('#cat-list .cat');
+            var cb = firstVisible(box, cats);
+            if (cb < 0) return;
+            var ci = parseInt(cats[cb].getAttribute('data-i'), 10);
+            if (isNaN(ci) || ci === S.catIdx) return;
+            S.catIdx = ci;
+            if (S.zone === 'cats') focusOn(cats[cb], null);
+            return;
+        }
+        /* прочие прокручиваемые списки: программа, сезоны, настройки */
+        var lists = [['epgFocusables', 'epgIdx'], ['detailRows', 'detailIdx'], ['settingsRows', 'settingsIdx']];
+        for (var p = 0; p < lists.length; p++) {
+            var arr = S[lists[p][0]];
+            if (!arr || !arr.length) continue;
+            var nodes = [];
+            for (var k = 0; k < arr.length; k++) nodes.push(arr[k] && arr[k].node ? arr[k].node : arr[k]);
+            if (!nodes[0] || !box.contains(nodes[0])) continue;
+            var pos = firstVisible(box, nodes);
+            if (pos < 0 || pos === S[lists[p][1]]) continue;
+            S[lists[p][1]] = pos;
+            focusOn(nodes[pos], null);
+            return;
+        }
+    }
+
     /* where: true — правый верхний угол, 'top' — по центру сверху
        (место баннера-напоминания), иначе снизу по центру */
     function toast(msg, isErr, where, ms) {
@@ -834,6 +893,19 @@ var UI = (function () {
         return box;
     }
 
+    function formatRowEpg(list) {
+        if (!list || !list.length) return '';
+        var nn = EPG.nowNext(list, Date.now());
+        /* в строке канала только текущая передача: следующую видно в EPG.
+           Если сейчас ничего не идёт — показываем ближайшую будущую,
+           она сама станет текущей, когда начнётся. */
+        var text = nn.now ? U.fmtClock(nn.now.start) + ' · ' + nn.now.title : '';
+        if (!text && nn.next) {
+            text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
+        }
+        return text;
+    }
+
     function renderLiveRow(item, idx) {
         var row = el('div', 'row');
         row.setAttribute('data-i', String(idx));
@@ -843,7 +915,8 @@ var UI = (function () {
 
         var txt = el('div', 'txt');
         txt.appendChild(channelNameEl('name', item));
-        var epg = el('span', 'epg', '');
+        var cachedEpg = app().epgCached ? app().epgCached(item) : null;
+        var epg = el('span', 'epg', cachedEpg ? formatRowEpg(cachedEpg) : '');
         epg.setAttribute('data-epg', '1');
         txt.appendChild(epg);
         row.appendChild(txt);
@@ -1144,17 +1217,11 @@ var UI = (function () {
 
     function paintRowEpg(chId, list) {
         var rows = qsa('#items .row');
-        var nn = EPG.nowNext(list, Date.now());
-        /* в строке канала только текущая передача: следующую видно в EPG.
-           Если сейчас ничего не идёт — показываем ближайшую будущую,
-           она сама станет текущей, когда начнётся. */
-        var text = nn.now ? U.fmtClock(nn.now.start) + ' · ' + nn.now.title : '';
-        if (!text && nn.next) {
-            text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
-        }
+        var text = formatRowEpg(list);
+        var idStr = String(chId || '');
         for (var i = 0; i < rows.length; i++) {
             var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (!it || it.id !== chId) continue;
+            if (!it || String(it.id || '') !== idStr) continue;
             var node = rows[i].getElementsByClassName('epg')[0];
             if (node) node.textContent = text || T('epg.noData');
             applyRowLogo(rows[i], it);
@@ -2105,15 +2172,22 @@ var UI = (function () {
                 : T('epg.count', { n: S.epgList.length });
             renderEpg();
         }
-        /* Сразу показываем текущую программу из кэша, а накопленный архив
-           подставляем поверх, когда портал его отдаст. */
-        app().epgFor(channel).then(function (list) {
-            if (list && list.length) paintEpg(list, false);
-        }, function () {});
+        /* Чтобы в первые секунды в окне EPG не мелькал огрызок «только сегодня
+           и завтра» из лёгкого кэша списка каналов, сразу запрашиваем полное
+           14-дневное расписание канала (оно уже прогрето при переключении,
+           либо приходит от портала за долю секунды для одного канала). */
         var deepFor = app().epgDeepFor || app().epgFor;
+        var lightFallbackTimer = setTimeout(function () {
+            if (!S.epgOpen || token !== S.epgReq || deepDone) return;
+            app().epgFor(channel).then(function (list) {
+                if (list && list.length) paintEpg(list, false);
+            }, function () {});
+        }, 1200);
         deepFor(channel).then(function (list) {
+            clearTimeout(lightFallbackTimer);
             paintEpg(list, true);
         }, function () {
+            clearTimeout(lightFallbackTimer);
             if (!S.epgOpen || token !== S.epgReq) return;
             if (!S.epgList.length) qs('#epg-sub').textContent = T('epg.unavailable');
             renderEpg();
@@ -3480,6 +3554,8 @@ var UI = (function () {
         setProfileName: setProfileName,
         catalogUpdate: catalogUpdate,
         repaintArcDots: repaintArcDots,
+        paintChannelRowEpg: paintRowEpg,
+        syncScroll: syncScroll,
         sortNewest: sortNewest,
         refresh: function () { reload(); },
         state: S
