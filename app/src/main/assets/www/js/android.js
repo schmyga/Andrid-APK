@@ -1690,6 +1690,9 @@
             }
         }
 
+        if (IS_TV) {
+            try { document.body.classList.add('az-tv'); } catch (eTv0) {}
+        }
         if (!IS_TV) {
             try { document.body.classList.add('az-touch'); } catch (e0) {}
             buildSeekButtons();

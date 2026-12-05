@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     private var okLongFired = false
     private var okLongPress: Runnable? = null
+    private var lastRepeatUptime = 0L
     private var timersPaused = false
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -264,8 +265,33 @@ class MainActivity : ComponentActivity() {
 
     /* ---------------- клавиши ---------------- */
 
+    private fun isNavRepeatKey(code: Int): Boolean = when (code) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_CHANNEL_UP,
+        KeyEvent.KEYCODE_CHANNEL_DOWN,
+        KeyEvent.KEYCODE_PAGE_UP,
+        KeyEvent.KEYCODE_PAGE_DOWN,
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+        KeyEvent.KEYCODE_MEDIA_REWIND -> true
+        else -> false
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        // Защита от «лавины» автоповторов пульта на ТВ-приставках: если при удержании
+        // кнопки WebView был занят или повторы накопились в очереди ввода, гасим
+        // устаревшие (>140 мс) и слишком частые (<65 мс) повторы до отправки в WebView
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && isNavRepeatKey(code)) {
+            val nowUp = SystemClock.uptimeMillis()
+            val jsBusyMs = SystemClock.elapsedRealtime() - recorder.lastJsHeartbeatElapsed
+            if (nowUp - event.eventTime > 140L || jsBusyMs > 1600L || nowUp - lastRepeatUptime < 65L) {
+                return true
+            }
+            lastRepeatUptime = nowUp
+        }
         // какие клавиши реально шлёт пульт: adb logcat -s AndrozonTV
         if (event.action == KeyEvent.ACTION_DOWN) {
             android.util.Log.d(TAG, "key ${KeyEvent.keyCodeToString(code)} ($code)")

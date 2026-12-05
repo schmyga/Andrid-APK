@@ -219,6 +219,7 @@ var UI = (function () {
             if (S.epgOpen) {
                 S.epgOpen = false;
                 qs('#ov-epg').classList.add('hidden');
+                clearEpgDom();
             }
             if (S.searchOpen) {
                 S.searchOpen = false;
@@ -237,7 +238,14 @@ var UI = (function () {
         S.screen = name;
     }
 
-    function pageSize() { return S.tab === 'live' ? 100 : 60; }
+    var IS_TV_DEVICE = false;
+    try {
+        IS_TV_DEVICE = !!(window.AndrozonNative && window.AndrozonNative.isTv && window.AndrozonNative.isTv());
+    } catch (eTv) {}
+
+    function pageSize() {
+        return S.tab === 'live' ? (IS_TV_DEVICE ? 50 : 100) : (IS_TV_DEVICE ? 40 : 60);
+    }
 
     /* #app масштабируется через transform: rect-координаты уже уменьшены,
        а scrollTop — нет. Делим смещение на масштаб, иначе на телевизорах
@@ -318,12 +326,15 @@ var UI = (function () {
         for (var p = 0; p < lists.length; p++) {
             var arr = S[lists[p][0]];
             if (!arr || !arr.length) continue;
-            var nodes = [];
-            for (var k = 0; k < arr.length; k++) nodes.push(arr[k] && arr[k].node ? arr[k].node : arr[k]);
+            var nodes = [], idxs = [];
+            for (var k = 0; k < arr.length; k++) {
+                var nd = arr[k] && arr[k].node ? arr[k].node : arr[k];
+                if (nd) { nodes.push(nd); idxs.push(k); }
+            }
             if (!nodes[0] || !box.contains(nodes[0])) continue;
             var pos = firstVisible(box, nodes);
-            if (pos < 0 || pos === S[lists[p][1]]) continue;
-            S[lists[p][1]] = pos;
+            if (pos < 0 || idxs[pos] === S[lists[p][1]]) continue;
+            S[lists[p][1]] = idxs[pos];
             focusOn(nodes[pos], null);
             return;
         }
@@ -858,19 +869,31 @@ var UI = (function () {
         }
         if (!scanning) empty.textContent = T('empty');
         empty.classList.toggle('hidden', total > 0);
-        if (!total) { S.cols = S.tab === 'live' ? 1 : 5; return; }
+        if (!total) {
+            S.cols = S.tab === 'live' ? 1 : 5;
+            S.renderedView = null;
+            S.renderedLen = 0;
+            return;
+        }
 
         S.page = Math.floor(S.itemIdx / size);
         var start = S.page * size;
         var end = Math.min(total, start + size);
+        var frag = document.createDocumentFragment();
 
         if (S.tab === 'live') {
             S.cols = 1;
-            for (var i = start; i < end; i++) box.appendChild(renderLiveRow(S.view[i], i));
+            for (var i = start; i < end; i++) frag.appendChild(renderLiveRow(S.view[i], i));
+            box.appendChild(frag);
         } else {
-            for (var j = start; j < end; j++) box.appendChild(renderCard(S.view[j], j));
+            for (var j = start; j < end; j++) frag.appendChild(renderCard(S.view[j], j));
+            box.appendChild(frag);
             S.cols = countColumns(box);
         }
+        S.renderedTab = S.tab;
+        S.renderedPage = S.page;
+        S.renderedView = S.view;
+        S.renderedLen = total;
         if (S.tab === 'live') prefetchEpgSoon();
     }
 
@@ -1243,16 +1266,39 @@ var UI = (function () {
         }
     }
 
-    function paintRowEpg(chId, list) {
-        var rows = qsa('#items .row');
-        var text = formatRowEpg(list);
-        var idStr = String(chId || '');
+    var rowEpgQueue = {};
+    var rowEpgScheduled = false;
+
+    function flushRowEpg() {
+        rowEpgScheduled = false;
+        var pending = rowEpgQueue;
+        rowEpgQueue = {};
+        var box = qs('#items');
+        if (!box) return;
+        var rows = box.children;
         for (var i = 0; i < rows.length; i++) {
-            var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (!it || String(it.id || '') !== idStr) continue;
-            var node = rows[i].getElementsByClassName('epg')[0];
+            var row = rows[i];
+            if (!row || !row.classList || !row.classList.contains('row')) continue;
+            var it = S.view[parseInt(row.getAttribute('data-i'), 10)];
+            if (!it) continue;
+            var idStr = String(it.id || '');
+            if (!Object.prototype.hasOwnProperty.call(pending, idStr)) continue;
+            var list = pending[idStr];
+            var text = formatRowEpg(list);
+            var node = row.getElementsByClassName('epg')[0];
             if (node) node.textContent = text || T('epg.noData');
-            applyRowLogo(rows[i], it);
+            applyRowLogo(row, it);
+        }
+    }
+
+    function paintRowEpg(chId, list) {
+        rowEpgQueue[String(chId || '')] = list;
+        if (rowEpgScheduled) return;
+        rowEpgScheduled = true;
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(flushRowEpg);
+        } else {
+            setTimeout(flushRowEpg, 16);
         }
     }
 
@@ -1319,6 +1365,8 @@ var UI = (function () {
     }
 
     var focusEpgDebounced = U.debounce(ensureFocusEpg, 220);
+    var lastMoveAt = 0;
+    var fastMoveTimer = null;
 
     function moveItem(delta) {
         var n = S.view.length;
@@ -1327,13 +1375,29 @@ var UI = (function () {
         if (i < 0) i = 0;
         if (i >= n) i = n - 1;
         if (i === S.itemIdx) return;
+        var now = Date.now();
+        var rapid = (now - lastMoveAt) < 95;
+        lastMoveAt = now;
         var oldPage = S.page;
         S.itemIdx = i;
         if (Math.floor(i / pageSize()) !== oldPage) {
+            if (fastMoveTimer) { clearTimeout(fastMoveTimer); fastMoveTimer = null; }
             renderItems();
             renderInfo();
             updateHint();
             focusZone();
+        } else if (rapid) {
+            /* При удержании кнопки пульта передвигаем только рамку фокуса,
+               а тяжёлую пересборку #info-body (постер + описание) выполняем
+               один раз после остановки курсора */
+            focusZone();
+            if (fastMoveTimer) clearTimeout(fastMoveTimer);
+            fastMoveTimer = setTimeout(function () {
+                fastMoveTimer = null;
+                renderInfo();
+                if (S.tab === 'live') focusEpgDebounced();
+                updateHint();
+            }, 90);
         } else {
             focusZone();
             renderInfo();
@@ -2248,17 +2312,40 @@ var UI = (function () {
         renderEpgDays(day);
     }
 
-    function renderEpg(keepFocus) {
+    var EPG_WIN_HALF = 45;
+
+    function clearEpgDom() {
+        var bl = qs('#epg-list');
+        var bd = qs('#epg-days');
+        if (bl) U.clear(bl);
+        if (bd) U.clear(bd);
+        S.epgFocusables = [];
+        S.epgDayEls = [];
+        S.epgWinStart = 0;
+        S.epgWinEnd = 0;
+    }
+
+    function renderEpgWindow() {
         var box = qs('#epg-list');
         U.clear(box);
-        S.epgFocusables = [];
-        if (!S.epgList.length) {
+        var total = S.epgList.length;
+        S.epgFocusables = new Array(total);
+        if (!total) {
+            S.epgFocusables = [];
             box.appendChild(el('div', 'prog', T('epg.noData')));
             renderEpgDays(0);
             return;
         }
+        S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
+        var winStart = Math.max(0, S.epgIdx - EPG_WIN_HALF);
+        var winEnd = Math.min(total, S.epgIdx + EPG_WIN_HALF + 1);
+        S.epgWinStart = winStart;
+        S.epgWinEnd = winEnd;
+
         var now = Date.now();
-        for (var i = 0; i < S.epgList.length; i++) {
+        var arch = app().canCatchup && app().canCatchup(S.epgChannel);
+        var frag = document.createDocumentFragment();
+        for (var i = winStart; i < winEnd; i++) {
             var p = S.epgList[i];
             var cls = 'prog';
             if (p.stop <= now) cls += ' past';
@@ -2268,7 +2355,6 @@ var UI = (function () {
             var head = el('div', 'phead');
             head.appendChild(el('div', 'pt', U.fmtClock(p.start) + ' – ' + U.fmtClock(p.stop)));
             head.appendChild(el('div', 'pn', p.title));
-            var arch = app().canCatchup && app().canCatchup(S.epgChannel);
             var right = '';
             if (hasReminder(S.epgChannel, p)) right = T('epg.remindTag');
             else if (p.stop <= now) right = arch ? T('epg.archiveTag') : '';
@@ -2276,12 +2362,42 @@ var UI = (function () {
             head.appendChild(el('div', 'pd', right));
             row.appendChild(head);
             if (p.desc) row.appendChild(el('div', 'pdesc', p.desc));
-            box.appendChild(row);
-            S.epgFocusables.push(row);
-            if (!keepFocus && p.start <= now && p.stop > now) S.epgIdx = S.epgFocusables.length - 1;
+            frag.appendChild(row);
+            S.epgFocusables[i] = row;
         }
-        S.epgIdx = Math.max(0, Math.min(S.epgIdx, S.epgFocusables.length - 1));
+        box.appendChild(frag);
         focusOn(S.epgFocusables[S.epgIdx], box);
+    }
+
+    function ensureEpgWindow() {
+        var total = S.epgList.length;
+        if (!total) return;
+        S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
+        var needShift = !S.epgFocusables[S.epgIdx] ||
+            (S.epgWinStart > 0 && S.epgIdx < S.epgWinStart + 8) ||
+            (S.epgWinEnd < total && S.epgIdx >= S.epgWinEnd - 8);
+        if (needShift) {
+            renderEpgWindow();
+        } else {
+            focusOn(S.epgFocusables[S.epgIdx], qs('#epg-list'));
+        }
+    }
+
+    function renderEpg(keepFocus) {
+        var total = S.epgList.length;
+        if (!total) {
+            renderEpgWindow();
+            return;
+        }
+        if (!keepFocus) {
+            var now = Date.now();
+            for (var i = 0; i < total; i++) {
+                var p = S.epgList[i];
+                if (p.start <= now && p.stop > now) { S.epgIdx = i; break; }
+            }
+        }
+        S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
+        renderEpgWindow();
         paintEpgDay(true);
     }
 
@@ -2310,7 +2426,7 @@ var UI = (function () {
         }
         if (pick < 0) return;
         S.epgIdx = pick;
-        if (S.epgFocusables[pick]) focusOn(S.epgFocusables[pick], qs('#epg-list'));
+        ensureEpgWindow();
         paintEpgDay();
         toast(U.dayLabel(S.epgList[pick].start));
     }
@@ -2320,29 +2436,28 @@ var UI = (function () {
         if (code === K.CHUP || code === K.LEFT) { epgJumpDay(-1); return true; }
         if (code === K.CHDN || code === K.RIGHT) { epgJumpDay(1); return true; }
         if (code === K.UP) {
+            if (!S.epgList.length) return true;
             S.epgIdx = Math.max(0, S.epgIdx - 1);
-            focusOn(S.epgFocusables[S.epgIdx], qs('#epg-list'));
+            ensureEpgWindow();
             paintEpgDay();
             return true;
         }
         if (code === K.DOWN) {
-            S.epgIdx = Math.min(S.epgFocusables.length - 1, S.epgIdx + 1);
-            focusOn(S.epgFocusables[S.epgIdx], qs('#epg-list'));
+            if (!S.epgList.length) return true;
+            S.epgIdx = Math.min(S.epgList.length - 1, S.epgIdx + 1);
+            ensureEpgWindow();
             paintEpgDay();
             return true;
         }
         /* Красная — напомнить о передаче, P — запустить, как OK. */
         if (code === K.RED) {
-            var rrow = S.epgFocusables[S.epgIdx];
-            var rp = rrow ? S.epgList[parseInt(rrow.getAttribute('data-i'), 10)] : null;
+            var rp = S.epgList[S.epgIdx];
             if (rp) { toggleReminder(S.epgChannel, rp); renderEpg(true); }
             return true;
         }
         if (code === K.PLAY || code === K.PLAYPAUSE) code = K.ENTER;
         if (code === K.ENTER) {
-            var row = S.epgFocusables[S.epgIdx];
-            if (!row) return true;
-            var p = S.epgList[parseInt(row.getAttribute('data-i'), 10)];
+            var p = S.epgList[S.epgIdx];
             if (!p) return true;
             var now = Date.now();
             if (p.start <= now && p.stop > now) {
@@ -2376,6 +2491,7 @@ var UI = (function () {
     function closeEpg() {
         S.epgOpen = false;
         qs('#ov-epg').classList.add('hidden');
+        clearEpgDom();
         if (S.playerOpen && !S.browseOver) showOsd();
         else focusZone();
     }
@@ -3057,9 +3173,19 @@ var UI = (function () {
         for (var i = 0; i < S.view.length; i++) {
             if (String(S.view[i].id) === String(ctx.id)) { S.itemIdx = i; break; }
         }
-        S.page = Math.floor(S.itemIdx / pageSize());
-        renderTabs();
-        renderItems();
+        var targetPage = Math.floor(S.itemIdx / pageSize());
+        var itemsBox = qs('#items');
+        var canReuseDom = S.tab === 'live' &&
+            S.renderedTab === 'live' &&
+            S.renderedPage === targetPage &&
+            S.renderedView === S.view &&
+            S.renderedLen === S.view.length &&
+            itemsBox && itemsBox.children.length > 0;
+        S.page = targetPage;
+        if (!canReuseDom) {
+            renderTabs();
+            renderItems();
+        }
         renderInfo();
         updateHint();
         showScreen('browse');

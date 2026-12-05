@@ -27,11 +27,16 @@ var EPG = (function () {
         };
     }
 
+    var sharedDecoder = null;
+    if (window.TextDecoder) {
+        try { sharedDecoder = new TextDecoder('utf-8'); } catch (e) { sharedDecoder = null; }
+    }
+
     function utf8Decode(bytes) {
-        if (window.TextDecoder) {
-            try { return new TextDecoder('utf-8').decode(bytes); } catch (e) {}
+        if (sharedDecoder) {
+            try { return sharedDecoder.decode(bytes); } catch (e) {}
         }
-        var out = '', i = 0, n = bytes.length;
+        var parts = [], codes = [], i = 0, n = bytes.length;
         while (i < n) {
             var b = bytes[i++], cp;
             if (b < 0x80) cp = b;
@@ -43,12 +48,17 @@ var EPG = (function () {
             }
             if (cp > 0xFFFF) {
                 cp -= 0x10000;
-                out += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
+                codes.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
             } else {
-                out += String.fromCharCode(cp);
+                codes.push(cp);
+            }
+            if (codes.length >= 4096) {
+                parts.push(String.fromCharCode.apply(null, codes));
+                codes.length = 0;
             }
         }
-        return out;
+        if (codes.length) parts.push(String.fromCharCode.apply(null, codes));
+        return parts.join('');
     }
 
     function parseTime(s) {
@@ -125,11 +135,23 @@ var EPG = (function () {
         if (v && v.length >= 4 && out.indexOf(v) < 0) out.push(v);
     }
 
+    var nameKeysCache = {};
+    var nameKeysCount = 0;
+
     function nameKeys(s) {
+        var k = String(s || '');
+        if (!k) return [];
+        if (Object.prototype.hasOwnProperty.call(nameKeysCache, k)) return nameKeysCache[k];
         var out = [];
-        addNameVariants(s, out);
-        var cleaned = cleanChannelTitle(s);
-        if (cleaned && cleaned !== s) addNameVariants(cleaned, out);
+        addNameVariants(k, out);
+        var cleaned = cleanChannelTitle(k);
+        if (cleaned && cleaned !== k) addNameVariants(cleaned, out);
+        if (nameKeysCount > 4500) {
+            nameKeysCache = {};
+            nameKeysCount = 0;
+        }
+        nameKeysCache[k] = out;
+        nameKeysCount++;
         return out;
     }
 
@@ -204,18 +226,23 @@ var EPG = (function () {
         return parseChannels(text);
     }
 
-    function programmeFrom(chunk, now) {
+    function programmeFrom(chunk, from, to, skipDesc) {
         var mCh = /channel="([^"]*)"/.exec(chunk);
         var mSt = /start="([^"]*)"/.exec(chunk);
         if (!mCh || !mSt) return null;
         var start = parseTime(mSt[1]);
         if (!start) return null;
+        if (to && start > to) return null;
         var mSp = /stop="([^"]*)"/.exec(chunk);
         var stop = mSp ? parseTime(mSp[1]) : 0;
         if (!stop || stop <= start) stop = start + 3600000;
+        if (from && stop < from) return null;
         var mTitle = /<title[^>]*>([\s\S]*?)<\/title>/.exec(chunk);
-        var mDesc = /<desc[^>]*>([\s\S]*?)<\/desc>/.exec(chunk);
-        var desc = mDesc ? U.unescXml(mDesc[1]) : '';
+        var desc = '';
+        if (!skipDesc) {
+            var mDesc = /<desc[^>]*>([\s\S]*?)<\/desc>/.exec(chunk);
+            desc = mDesc ? U.unescXml(mDesc[1]) : '';
+        }
         return {
             channel: U.unescXml(mCh[1]),
             start: start,
@@ -271,19 +298,19 @@ var EPG = (function () {
         return attachChannelMeta(map, names, icons, idNames);
     }
 
-    /* Неблокирующий разбор XMLTV кусками по ~12–14 мс: пульт и AVPlay не
-       зависают даже при разборе мегабайтов текста на слабом процессоре ТВ. */
-    function parseXmltvAsync(text, from, to, want) {
+    /* Неблокирующий разбор XMLTV короткими квантами по ~6 мс с паузой 12 мс:
+       на слабых ТВ-приставках (4× Cortex-A53 + декодирование 4K/FFmpeg) главный
+       поток WebView успевает плавно отрабатывать кадры и нажатия пульта. */
+    function parseXmltvAsync(text, from, to, want, skipDesc) {
         return new Promise(function (resolve) {
             var map = {};
             var names = {}, icons = {}, idNames = {};
             var w = buildWant(want);
-            var now = Date.now();
             var pos = 0;
             var len = text.length;
 
             function step() {
-                var deadline = Date.now() + 12;
+                var deadline = Date.now() + 6;
                 while (pos < len) {
                     var c = text.indexOf('<channel', pos);
                     var p = text.indexOf('<programme', pos);
@@ -316,29 +343,28 @@ var EPG = (function () {
                             if (ch.icon && !icons[ch.id]) icons[ch.id] = ch.icon;
                         }
                     } else {
-                        var prog = programmeFrom(chunk, now);
+                        var prog = programmeFrom(chunk, from, to, skipDesc);
                         if (prog && (w.all || w.ids[prog.channel])) {
-                            if (prog.stop >= from && prog.start <= to) {
-                                var arr = map[prog.channel] || (map[prog.channel] = []);
-                                arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
-                            }
+                            var arr = map[prog.channel] || (map[prog.channel] = []);
+                            arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
                         }
                     }
 
                     if (Date.now() >= deadline) {
-                        setTimeout(step, 4);
+                        setTimeout(step, 12);
                         return;
                     }
                 }
-                resolve(finishMap(map, names, icons, idNames));
+                setTimeout(function () {
+                    resolve(finishMap(map, names, icons, idNames));
+                }, 4);
             }
             setTimeout(step, 0);
         });
     }
 
-    function parseXmltv(text, from, to) {
+    function parseXmltv(text, from, to, skipDesc) {
         var map = {};
-        var now = Date.now();
         var pos = 0;
         var openTag = '<programme';
         var closeTag = '</programme>';
@@ -350,9 +376,8 @@ var EPG = (function () {
             var chunk = text.substring(p, e);
             pos = e + closeTag.length;
 
-            var prog = programmeFrom(chunk, now);
+            var prog = programmeFrom(chunk, from, to, skipDesc);
             if (!prog) continue;
-            if (prog.stop < from || prog.start > to) continue;
 
             var arr = map[prog.channel] || (map[prog.channel] = []);
             arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
@@ -378,25 +403,24 @@ var EPG = (function () {
        ответов (< 512 КБ gzip — ответы портала epg.php) распаковываем сразу за 5–15 мс
        надёжным pako.inflate без потоковой нарезки, а огромные прямые гиды
        (> 512 КБ gzip) разбираем порциями через setTimeout. */
-    function parseXmltvStreamAsync(bytes, from, to, want) {
-        if (window.pako && bytes.length <= 524288) {
+    function parseXmltvStreamAsync(bytes, from, to, want, skipDesc) {
+        if (window.pako && bytes.length <= 262144) {
             try {
                 var smallText = window.pako.inflate(bytes, { to: 'string' });
-                if (smallText.length <= 131072 && (!want || !want.length)) {
-                    return Promise.resolve(parseXmltv(smallText, from, to));
+                if (smallText.length <= 16384 && (!want || !want.length)) {
+                    return Promise.resolve(parseXmltv(smallText, from, to, skipDesc));
                 }
-                return parseXmltvAsync(smallText, from, to, want);
+                return parseXmltvAsync(smallText, from, to, want, skipDesc);
             } catch (eSmall) {}
         }
         if (!window.pako || !window.pako.Inflate) {
             var text = window.pako ? window.pako.inflate(bytes, { to: 'string' }) : utf8Decode(bytes);
-            return parseXmltvAsync(text, from, to, want);
+            return parseXmltvAsync(text, from, to, want, skipDesc);
         }
         return new Promise(function (resolve, reject) {
             var map = {};
             var names = {}, icons = {}, idNames = {};
             var w = buildWant(want);
-            var now = Date.now();
             var buf = '';
 
             function handleBlock(chunk, isChannel) {
@@ -420,10 +444,9 @@ var EPG = (function () {
                     if (!w.all && w.ids[ch.id] && ch.icon) icons[ch.id] = ch.icon;
                     return;
                 }
-                var prog = programmeFrom(chunk, now);
+                var prog = programmeFrom(chunk, from, to, skipDesc);
                 if (!prog) return;
                 if (w.all || w.ids[prog.channel]) {
-                    if (prog.stop < from || prog.start > to) return;
                     var arr = map[prog.channel] || (map[prog.channel] = []);
                     arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
                 }
@@ -448,13 +471,13 @@ var EPG = (function () {
                 if (pos > 0) buf = buf.substring(pos);
             }
 
-            var inf = new window.pako.Inflate({ to: 'string', chunkSize: 65536 });
+            var inf = new window.pako.Inflate({ to: 'string', chunkSize: 32768 });
             inf.onData = consume;
             var offset = 0;
-            var stepBytes = 65536;
+            var stepBytes = 32768;
 
             function pump() {
-                var deadline = Date.now() + 12;
+                var deadline = Date.now() + 6;
                 try {
                     while (offset < bytes.length) {
                         var end = Math.min(offset + stepBytes, bytes.length);
@@ -465,17 +488,19 @@ var EPG = (function () {
                             return;
                         }
                         if (offset < bytes.length && Date.now() >= deadline) {
-                            setTimeout(pump, 4);
+                            setTimeout(pump, 12);
                             return;
                         }
                     }
-                    resolve(finishMap(map, names, icons, idNames));
+                    setTimeout(function () {
+                        resolve(finishMap(map, names, icons, idNames));
+                    }, 4);
                 } catch (err) {
                     /* страховка для старых движков Tizen: если потоковая распаковка
                        споткнулась, пробуем цельный pako.inflate */
                     try {
                         var fullText = window.pako.inflate(bytes, { to: 'string' });
-                        parseXmltvAsync(fullText, from, to, want).then(resolve, reject);
+                        parseXmltvAsync(fullText, from, to, want, skipDesc).then(resolve, reject);
                     } catch (e2) {
                         reject(err);
                     }
@@ -489,7 +514,6 @@ var EPG = (function () {
         var map = {};
         var names = {}, icons = {}, idNames = {};
         var w = buildWant(want);
-        var now = Date.now();
         var buf = '';
 
         function handleBlock(chunk, isChannel) {
@@ -513,10 +537,9 @@ var EPG = (function () {
                 if (!w.all && w.ids[ch.id] && ch.icon) icons[ch.id] = ch.icon;
                 return;
             }
-            var prog = programmeFrom(chunk, now);
+            var prog = programmeFrom(chunk, from, to, false);
             if (!prog) return;
             if (w.all || w.ids[prog.channel]) {
-                if (prog.stop < from || prog.start > to) return;
                 var arr = map[prog.channel] || (map[prog.channel] = []);
                 arr.push({ start: prog.start, stop: prog.stop, title: prog.title, desc: prog.desc });
             }
@@ -571,16 +594,17 @@ var EPG = (function () {
             if (bytes.length > max) throw new Error('epgTooLarge');
             var gz = bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
             var now = Date.now();
-            var from = now - 14 * 86400000;
-            var to = now + 3 * 86400000;
+            var lite = !!opts.lite;
+            var from = opts.from || (now - (lite ? 6 * 3600000 : 14 * 86400000));
+            var to = opts.to || (now + (lite ? 30 * 3600000 : 3 * 86400000));
             var pMap;
             if (gz) {
-                pMap = parseXmltvStreamAsync(bytes, from, to, opts.want);
+                pMap = parseXmltvStreamAsync(bytes, from, to, opts.want, lite);
             } else {
                 var text = utf8Decode(bytes);
-                pMap = text.length > 65536
-                    ? parseXmltvAsync(text, from, to, opts.want)
-                    : Promise.resolve(parseXmltv(text, from, to));
+                pMap = text.length > 16384
+                    ? parseXmltvAsync(text, from, to, opts.want, lite)
+                    : Promise.resolve(parseXmltv(text, from, to, lite));
             }
             return pMap.then(function (map) {
                 pending[cacheKey] = null;

@@ -736,6 +736,51 @@ function check(name, cond, extra) {
     W.U.request = origReq;
   }
 
+  // --- оптимизация EPG и виртуализация окна программы (#ov-epg) для слабых ТВ-приставок ---
+  {
+    const nowTs = Date.now();
+    const xml = '<tv><channel id="c1"><display-name>Первый HD</display-name></channel>' +
+      '<programme start="20261205120000 +0000" stop="20261205130000 +0000" channel="c1">' +
+      '<title>Новости</title><desc>Очень длинное описание передачи</desc></programme></tv>';
+    const liteMap = W.EPG.parseXmltv(xml, 0, nowTs + 365 * 86400000, true);
+    const fullMap = W.EPG.parseXmltv(xml, 0, nowTs + 365 * 86400000, false);
+    check('EPG lite-режим пропускает <desc>, сохраняя название и время',
+      liteMap.c1 && liteMap.c1.length === 1 && liteMap.c1[0].title === 'Новости' && liteMap.c1[0].desc === '' &&
+      fullMap.c1 && fullMap.c1[0].desc.indexOf('длинное') >= 0);
+
+    // проверим скользящее окно #ov-epg на расписании из 360 передач (15 дней) и очистку DOM при закрытии
+    const origDeep = W.App.epgDeepFor;
+    const bigSchedule = [];
+    const start0 = nowTs - 10 * 86400000;
+    for (let i = 0; i < 360; i++) {
+      const st = start0 + i * 3600000;
+      bigSchedule.push({ start: st, stop: st + 3600000, title: 'Передача #' + i, desc: 'Описание ' + i });
+    }
+    W.App.epgDeepFor = () => Promise.resolve(bigSchedule);
+    const Se = W.UI.state;
+    Se.screen = 'browse'; Se.movieOpen = false; Se.detailOpen = false; Se.epgOpen = false; Se.searchOpen = false;
+    Se.tab = 'live';
+    Se.view = [{ id: 'ch_big', name: 'Первый HD', num: '1', archive: 14, catchup: 'default' }];
+    Se.itemIdx = 0;
+    Se.zone = 'items';
+    W.__azKey(415); // PLAY в списке каналов открывает #ov-epg
+    await sleep(30);
+    const epgBox = document.getElementById('epg-list');
+    check('окно #ov-epg виртуализировано: из 360 передач в DOM <= 95 строк',
+      Se.epgOpen === true && epgBox.children.length > 40 && epgBox.children.length <= 95,
+      'rendered=' + epgBox.children.length);
+    const dayBefore = Se.epgIdx;
+    W.__azKey(37); // LEFT = прыжок на предыдущий день
+    check('прыжок по дням в виртуализированном #ov-epg сдвигает окно и фокус',
+      Se.epgIdx < dayBefore && !!Se.epgFocusables[Se.epgIdx] && Se.epgFocusables[Se.epgIdx].classList.contains('focused'),
+      'idx=' + Se.epgIdx);
+    W.__azKey(10009); // BACK закрывает #ov-epg и очищает мёртвые DOM-узлы
+    check('закрытие #ov-epg освобождает DOM (#epg-list пуст)',
+      Se.epgOpen === false && epgBox.children.length === 0,
+      'afterClose=' + epgBox.children.length);
+    W.App.epgDeepFor = origDeep;
+  }
+
   // --- выход ---
   W.App.exit();
   check('exit уходит в мост', calls.some((c) => c[0] === 'exit'));

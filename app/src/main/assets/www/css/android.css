@@ -353,3 +353,23 @@ body.az-touch .az-settings-back:active {
     transform: scale(1.03);
 }
 
+/* Облегчённая отрисовка для ТВ-приставок (особенно старых WebView на Fire TV / Android 7):
+   отключаем дорогие размытые тени у десятков точек и анимацию трансформаций поверх 4K SurfaceView */
+body.az-tv .arc-dot,
+body.az-tv .rem-dot,
+body.az-tv .card .new-badge,
+body.az-tv .card .watched-badge {
+    box-shadow: none;
+}
+body.az-tv .card.focused .poster {
+    transform: none;
+    box-shadow: 0 0 0 2px #f0e6d7;
+}
+body.az-tv #scr-browse.over {
+    background: rgba(18, 16, 13, .82);
+}
+body.az-tv .p-bottom {
+    transition: none;
+}
+
+
