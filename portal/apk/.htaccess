@@ -1,0 +1,13 @@
+DirectoryIndex index.php
+Options -Indexes
+
+<IfModule mod_mime.c>
+    AddType application/vnd.android.package-archive .apk
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header set Access-Control-Allow-Origin "*"
+    <FilesMatch "\.apk$">
+        Header set Cache-Control "no-cache"
+    </FilesMatch>
+</IfModule>

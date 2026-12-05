@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, user-scalable=no">
+<title>AndrozonTV</title>
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/android.css">
+</head>
+<body class="boot lang-en">
+
+<div id="app">
+
+  <section id="scr-boot" class="screen show">
+    <div class="boot-inner">
+      <img class="boot-logo" src="images/splash-logo.png" alt="Androzon Technology">
+      <div class="boot-shine"></div>
+      <div class="boot-dots" id="boot-dots"><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="boot-status" id="boot-status"></div>
+    </div>
+    <div class="boot-foot">
+      <div class="boot-ver" id="boot-ver"></div>
+      <div class="boot-upd" id="boot-upd"></div>
+    </div>
+  </section>
+
+  <section id="scr-wait" class="screen">
+    <div class="wait-wrap">
+      <div class="wait-brand">Androzon<span>TV</span></div>
+      <div class="logo-sub wait-tagline" id="wait-tagline">live TV &amp; media library</div>
+
+      <div class="wait-activate">
+        <div class="wait-qr-tile">
+          <img class="wait-qr" src="images/qr-portal.png" alt="https://iptv.androzon.de">
+        </div>
+        <div class="wait-act-title" id="wait-act-title">Activation</div>
+        <div class="wait-act-date" id="wait-act-date"></div>
+        <div class="wait-act-hint" id="wait-act-hint">Scan the QR code to activate your TV or add a playlist</div>
+        <div class="wait-act-url">iptv.androzon.de</div>
+      </div>
+
+      <div class="wait-card">
+        <div class="wait-label" id="wait-mac-label">TV MAC address</div>
+        <div class="wait-mac" id="wait-mac">—</div>
+        <div class="wait-hint" id="wait-hint"></div>
+        <div class="wait-status" id="wait-status-box"><span class="dot"></span><span id="wait-status"></span></div>
+        <div class="wait-retry" id="wait-retry"></div>
+      </div>
+
+      <div class="lang-row" id="lang-row">
+        <button class="langbtn" data-lang="en">English</button>
+        <button class="langbtn" data-lang="de">Deutsch</button>
+        <button class="langbtn" data-lang="ru">Русский</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="scr-browse" class="screen">
+    <header id="topbar">
+      <div class="logo small">Androzon<span>TV</span></div>
+      <nav id="tabs">
+        <button class="tab" data-tab="live">ТВ</button>
+        <button class="tab" data-tab="movies">Фильмы</button>
+        <button class="tab" data-tab="series">Сериалы</button>
+      </nav>
+      <div class="topright">
+        <span id="profile-name" class="muted"></span>
+        <span id="clock" class="clock">--:--</span>
+      </div>
+    </header>
+
+    <div id="browse-body">
+      <aside id="cats">
+        <div class="panel-title" id="cats-title">Категории</div>
+        <div id="cat-list"></div>
+      </aside>
+      <main id="items-wrap">
+        <div id="items" class="items"></div>
+        <div id="items-empty" class="empty hidden">Пусто</div>
+      </main>
+      <aside id="info">
+        <div id="info-body"></div>
+      </aside>
+    </div>
+
+    <footer id="hint"><span id="hint-text"></span></footer>
+  </section>
+
+  <section id="scr-settings" class="screen">
+    <div class="settings-wrap">
+      <h1 id="settings-title">Настройки</h1>
+      <div id="settings-list"></div>
+      <div class="settings-support">
+        <div class="settings-qr">
+          <img class="support-qr big" src="images/qr-portal.png" alt="https://iptv.androzon.de">
+        </div>
+        <div class="settings-activate">
+          <div class="support-line big" id="settings-act-hint"></div>
+          <div class="settings-act-url">https://iptv.androzon.de/</div>
+        </div>
+      </div>
+      <div class="hintline" id="settings-hint">OK — выбрать · BACK — назад</div>
+    </div>
+  </section>
+
+  <div id="ov-epg" class="overlay hidden">
+    <div class="ov-panel epg-panel">
+      <div class="ov-head">
+        <div>
+          <div class="ov-title" id="epg-title">Программа</div>
+          <div class="ov-sub" id="epg-sub"></div>
+        </div>
+        <div class="ov-close" id="epg-close">BACK — закрыть</div>
+      </div>
+      <div class="epg-body">
+        <div id="epg-days" class="epg-days"></div>
+        <div class="epg-main">
+          <div id="epg-dayhead" class="epg-dayhead"></div>
+          <div id="epg-list" class="epg-list"></div>
+        </div>
+      </div>
+      <div class="epg-hint" id="epg-hint"></div>
+    </div>
+  </div>
+
+  <div id="ov-detail" class="overlay hidden">
+    <div class="ov-panel detail-panel">
+      <div class="detail-head">
+        <img id="detail-poster" alt="">
+        <div class="detail-meta">
+          <div class="ov-title" id="detail-title"></div>
+          <div class="ov-sub" id="detail-sub"></div>
+          <div id="detail-desc" class="detail-desc"></div>
+        </div>
+      </div>
+      <div id="detail-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="ov-movie" class="overlay hidden">
+    <div class="ov-panel detail-panel movie-panel">
+      <div class="movie-main">
+        <div class="movie-info">
+          <div class="ov-title" id="movie-title"></div>
+          <div class="ov-sub" id="movie-meta"></div>
+          <div id="movie-desc" class="detail-desc"></div>
+          <div id="movie-more" class="movie-more"></div>
+          <div id="movie-actions" class="movie-actions"></div>
+        </div>
+        <img id="movie-poster" alt="">
+      </div>
+      <div class="detail-hint" id="movie-hint"></div>
+    </div>
+  </div>
+
+  <div id="ov-player" class="overlay hidden transparent">
+    <div id="radio-stage" class="radio-stage hidden">
+      <div class="radio-glow"></div>
+      <div class="radio-3d-wrap"><span id="radio-text" class="radio-3d"></span></div>
+      <div class="radio-brand">Androzon<span>TV</span></div>
+      <div class="radio-eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
+    <div class="p-bottom">
+      <div class="p-media">
+        <img id="p-logo" class="p-logo" alt="">
+        <div class="p-text">
+          <div class="p-title" id="p-name"></div>
+          <div class="p-sub" id="p-sub"></div>
+        </div>
+        <div class="p-side">
+          <div class="p-chips">
+            <div class="p-badges" id="p-badges"></div>
+            <div class="p-res" id="p-res"></div>
+          </div>
+          <div class="p-left" id="p-left"></div>
+        </div>
+      </div>
+      <div class="p-progress" id="p-progress"><div id="p-elapsed"></div></div>
+      <div class="p-times"><span id="p-time-cur">00:00</span><span id="p-time-total"></span></div>
+      <div class="p-hint" id="p-hint"></div>
+    </div>
+  </div>
+
+  <div id="ov-support" class="overlay hidden">
+    <div class="ov-panel support-panel">
+      <div class="ov-head">
+        <div>
+          <div class="ov-title" id="support-title">Поддержка</div>
+          <div class="ov-sub" id="support-text"></div>
+        </div>
+        <div class="ov-close" id="support-close">BACK — закрыть</div>
+      </div>
+      <div class="support-body">
+        <div class="qr-row">
+          <div class="qr-tile">
+            <img class="support-qr big" src="images/qr-whatsapp.png" alt="WhatsApp">
+            <div class="qr-cap" id="support-qr-wa">WhatsApp</div>
+          </div>
+          <div class="qr-tile">
+            <img class="support-qr big" src="images/qr-mail.png" alt="E-Mail">
+            <div class="qr-cap" id="support-qr-mail">Почта</div>
+          </div>
+          <div class="qr-tile">
+            <img class="support-qr big" src="images/qr-site.png" alt="Website">
+            <div class="qr-cap" id="support-qr-site">Сайт</div>
+          </div>
+        </div>
+        <div class="support-contacts">
+          <div class="support-line big" id="support-wa"></div>
+          <div class="support-line big" id="support-mail"></div>
+          <div class="support-line muted" id="support-site"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="ov-exit" class="overlay hidden">
+    <div class="exit-panel">
+      <div class="exit-title" id="exit-title">Хотите выйти?</div>
+      <div class="exit-actions">
+        <div class="exit-btn focused" id="exit-yes">Да</div>
+        <div class="exit-btn" id="exit-no">Нет</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="ov-loading" class="overlay hidden">
+    <div class="loader"></div>
+    <div class="ov-sub" id="loading-msg">Загрузка…</div>
+  </div>
+
+  <div id="ov-search" class="overlay hidden">
+    <div class="ov-panel search-panel">
+      <div class="ov-head">
+        <div>
+          <div class="ov-title" id="search-title">Поиск</div>
+          <div class="ov-sub" id="search-sub"></div>
+        </div>
+        <div class="ov-close" id="search-close">BACK — закрыть</div>
+      </div>
+      <div class="search-q" id="search-q"></div>
+      <div class="search-kb" id="search-kb"></div>
+      <div class="search-hint" id="search-hint"></div>
+    </div>
+  </div>
+
+  <div id="ov-cats" class="overlay hidden">
+    <div class="ov-panel cats-panel">
+      <div class="ov-head">
+        <div>
+          <div class="ov-title" id="ov-cats-title">Категории</div>
+          <div class="ov-sub" id="ov-cats-sub"></div>
+        </div>
+        <div class="ov-close" id="ov-cats-close">BACK — закрыть</div>
+      </div>
+      <div class="cats-grid" id="ov-cats-grid"></div>
+      <div class="cats-hint" id="ov-cats-hint"></div>
+    </div>
+  </div>
+
+  <div id="ov-reminder" class="reminder hidden">
+    <div class="reminder-title" id="reminder-title"></div>
+    <div class="reminder-text" id="reminder-text"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</div>
+
+<script src="js/android.js"></script>
+<script src="js/pako.js"></script>
+<script src="js/config.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/util.js"></script>
+<script src="js/api.js"></script>
+<script src="js/epg.js"></script>
+<script src="js/player.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

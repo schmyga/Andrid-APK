@@ -1,0 +1,11 @@
+{
+  "name": "androzontv-web-smoke",
+  "private": true,
+  "description": "Дымовой тест веб-слоя AndrozonTV (jsdom + подделка window.AndrozonNative)",
+  "scripts": {
+    "test": "node smoke.js ../../app/src/main/assets/www"
+  },
+  "devDependencies": {
+    "jsdom": "^24.0.0"
+  }
+}
