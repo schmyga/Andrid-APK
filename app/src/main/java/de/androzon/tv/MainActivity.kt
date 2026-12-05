@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
         player = NativePlayer(this, playerView, recorder) { name, value -> emitToJs(name, value) }
         recorder.playerDiagProvider = { player.diagnostics() }
 
-        updater = ApkUpdater(this) { state, value ->
+        updater = ApkUpdater(this, recorder) { state, value ->
             recorder.log("UPDATE", "state=$state val=$value")
             emitUpdateToJs(state, value)
         }

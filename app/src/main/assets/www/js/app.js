@@ -14,6 +14,7 @@ var App = (function () {
         scan: {},
         epgCache: {},
         epgPending: {},
+        epgProxyEmpty: {},
         epgDeepCache: {},
         epgDeepPending: {},
         epgBad: {},
@@ -1237,6 +1238,7 @@ var App = (function () {
         state.libAt = {};
         state.epgCache = {};
         state.epgPending = {};
+        state.epgProxyEmpty = {};
         state.epgDeepCache = {};
         state.epgDeepPending = {};
         state.epgBad = {};
@@ -1494,7 +1496,7 @@ var App = (function () {
         return out.join('\n');
     }
 
-    function epgFor(ch) {
+    function epgFor(ch, opts) {
         if (!ch) return Promise.resolve([]);
         var key = channelKey(ch);
         var cached = state.epgCache[key];
@@ -1552,8 +1554,10 @@ var App = (function () {
 
         var proxy = epgProxyUrl();
         var proxyBad = proxy && state.epgBad[proxy] && Date.now() - state.epgBad[proxy] < 2 * 60000;
+        var proxyEmptyRecent = state.epgProxyEmpty[key] && Date.now() - state.epgProxyEmpty[key] < 5 * 60000;
+        var skipProxy = !!(opts && opts.skipProxy) || proxyEmptyRecent;
         var p;
-        if (proxy && !proxyBad) {
+        if (proxy && !proxyBad && !skipProxy) {
             p = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
                 if (!addr || !(addr.mac || addr.id)) return loadDirect();
                 var singleIds = epgIdsForList([ch]);
@@ -1579,7 +1583,11 @@ var App = (function () {
                 }).then(function (map) {
                     applyMapIcons(map);
                     var list = listFrom(map);
-                    if (list.length) return list;
+                    if (list.length) {
+                        delete state.epgProxyEmpty[key];
+                        return list;
+                    }
+                    state.epgProxyEmpty[key] = Date.now();
                     if (direct) return loadDirect();
                     return apiFallback();
                 }, function () {
@@ -1761,6 +1769,7 @@ var App = (function () {
                 for (var i = 0; i < batch.length; i++) {
                     var ch = batch[i];
                     if (!ch) continue;
+                    var bck = channelKey(ch);
                     var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
                     if (!list.length && ch.streamId) list = EPG.forChannel(map, ch.streamId, ch.name);
                     if (!list.length && ch.id) list = EPG.forChannel(map, ch.id, ch.name);
@@ -1770,8 +1779,11 @@ var App = (function () {
                     }
                     if (list.length) {
                         matchedAny = true;
-                        state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+                        delete state.epgProxyEmpty[bck];
+                        state.epgCache[bck] = { at: Date.now(), list: list };
                         if (typeof onChannel === 'function') onChannel(ch, list);
+                    } else {
+                        state.epgProxyEmpty[bck] = Date.now();
                     }
                 }
                 if (window.UI && UI.refreshLogos) UI.refreshLogos();
@@ -1784,7 +1796,8 @@ var App = (function () {
 
     /* Строки видимых каналов красим до выбора. Если есть прокси-портал —
        запрашиваем компактной пачкой текущую страницу каналов (~50 шт.), а если
-       в общем гиде портала какого-то канала нет — добираем из прямого гида/API. */
+       в общем гиде портала какого-то канала нет — добираем ТОЛЬКО из прямого
+       XMLTV/Xtream API (не перезапрашивая тот же epg.php по 20 раз на страницу!). */
     function prefetchEpg(channels, onChannel) {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
@@ -1803,7 +1816,8 @@ var App = (function () {
                 return prefetchEpgBatch(part, onChannel).then(function () {
                     /* для каналов пачки, которым портал ничего не нашёл (например,
                        сторонний плейлист со своим гидом или Xtream API), тихо
-                       проверяем запасной источник без блокировки остальных */
+                       проверяем ТОЛЬКО запасной источник (skipProxy: true), никогда
+                       не дублируя POST к epg.php для уже проверенной пачки */
                     var missing = [];
                     for (var k = 0; k < part.length; k++) {
                         var mch = part[k];
@@ -1813,13 +1827,28 @@ var App = (function () {
                         missing.push(mch);
                     }
                     if (!missing.length) return nextChunk();
-                    if (xmltvUrlFor(missing[0])) {
-                        return epgFor(missing[0]).catch(function () { return []; }).then(function (fl) {
+                    var dir0 = xmltvUrlFor(missing[0]);
+                    var dirUsable = !!(dir0 && (!state.epgBad[dir0] || Date.now() - state.epgBad[dir0] >= 10 * 60000));
+                    if (!dirUsable && !xtream) {
+                        if (typeof onChannel === 'function') {
+                            for (var z = 0; z < missing.length; z++) onChannel(missing[z], []);
+                        }
+                        return nextChunk();
+                    }
+                    if (dirUsable) {
+                        return epgFor(missing[0], { skipProxy: true }).catch(function () { return []; }).then(function (fl) {
                             if (typeof onChannel === 'function') onChannel(missing[0], fl);
+                            var stillOk = !(state.epgBad[dir0] && Date.now() - state.epgBad[dir0] < 10 * 60000);
+                            if (!stillOk && !xtream) {
+                                if (typeof onChannel === 'function') {
+                                    for (var z2 = 1; z2 < missing.length; z2++) onChannel(missing[z2], []);
+                                }
+                                return nextChunk();
+                            }
                             var rest = [];
                             for (var r = 1; r < missing.length; r++) {
                                 (function (ch) {
-                                    rest.push(epgFor(ch).then(function (el) {
+                                    rest.push(epgFor(ch, { skipProxy: true }).then(function (el) {
                                         if (typeof onChannel === 'function') onChannel(ch, el);
                                     }, function () {}));
                                 })(missing[r]);
@@ -1827,13 +1856,13 @@ var App = (function () {
                             return Promise.all(rest).then(nextChunk);
                         });
                     }
-                    /* поштучный fallback только для первых видимых строк, чтобы не спамить */
+                    /* поштучный Xtream API fallback только для первых видимых строк */
                     var mi = 0;
-                    var cap = Math.min(missing.length, 15);
+                    var cap = Math.min(missing.length, 8);
                     function nextMissing() {
                         if (mi >= cap) return nextChunk();
                         var ch = missing[mi++];
-                        return epgFor(ch).then(function (el) {
+                        return epgFor(ch, { skipProxy: true }).then(function (el) {
                             if (typeof onChannel === 'function') onChannel(ch, el);
                         }, function () {}).then(nextMissing, nextMissing);
                     }
@@ -2472,16 +2501,36 @@ var App = (function () {
         });
     }
 
-    /* M3U-плейлист без catchup-атрибутов: сервер всё равно может отдавать
-       архив по utc/lutc. Проверяем один раз на канале — просим прошедшую
-       часть текущей передачи и смотрим, архив ли это, а не прямой эфир.
-       EPG для чужих плейлистов может отсутствовать: тогда пробуем простое
-       окно «последний час». */
+    /* Если в M3U-плейлисте хотя бы часть каналов уже размечена атрибутами
+       tvg-rec / catchup / catchup-days, значит провайдер явно указал, на каких
+       каналах архив есть, а на каких его нет. Дёргать .m3u8 потоки остальных
+       каналов с платным токеном нельзя — провайдеры с лимитом 1 соединения
+       блокируют токен за мультирум. */
+    function playlistHasExplicitCatchup() {
+        var all = (state.data.live && state.data.live.items) || [];
+        for (var i = 0; i < all.length; i++) {
+            var c = all[i];
+            if (c && (c.archive > 0 || c.catchup || c.catchupSource)) return true;
+        }
+        return false;
+    }
+
+    /* M3U-плейлист вообще без catchup-атрибутов: сервер всё равно может отдавать
+       архив по utc/lutc. Проверяем ТОЛЬКО по явному открытию гида текущего канала,
+       и никогда не открываем параллельный поток чужого канала поверх играющего эфира. */
     function probeCatchup(channel) {
         if (!channel || channel.archiveProbed || canCatchup(channel)) {
             return Promise.resolve(false);
         }
         if (!state.provider || state.provider.kind !== 'm3u') return Promise.resolve(false);
+        if (playlistHasExplicitCatchup()) {
+            channel.archiveProbed = true;
+            return Promise.resolve(false);
+        }
+        if (state.now && state.now.live && state.liveCtx &&
+            String(state.liveCtx.id) !== String(channel.id)) {
+            return Promise.resolve(false);
+        }
         var liveUrl = '';
         try { liveUrl = state.provider.streamUrl(channel) || ''; } catch (e) {}
         if (!/\.m3u8?(\?|$)/i.test(liveUrl)) return Promise.resolve(false);
@@ -3065,6 +3114,7 @@ var App = (function () {
         U.storageSet('updateUrl', state.updateUrl);
         var key = state.latestVersion;
         var newer = versionCompare(key, window.ANDROZON.version) > 0;
+        if (UI.refreshSettings) UI.refreshSettings();
         if (!manual && UI.state.screen === 'boot') {
             /* на заставке пишем строкой внизу — без всплывающих сообщений;
                ответ портала снимает устаревшую строку, если её больше нет */
@@ -3152,14 +3202,29 @@ var App = (function () {
     function openUpdate() {
         var version = updateVersion();
         function manual() { UI.toast(T('update.manual', { v: version })); }
-        var url = state.updateUrl || U.storageGet('updateUrl', '');
-        if (window.AndrozonNative && window.AndrozonNative.installUpdate &&
-            /^https?:\/\//i.test(url) &&
-            (/\.apk(\?|$)/i.test(url) || url.indexOf('/apk/') >= 0)) {
-            try {
-                window.AndrozonNative.installUpdate(url);
-                return;
-            } catch (eUpd) {}
+        var base = String((window.ANDROZON && window.ANDROZON.portal) || '').replace(/\/+$/, '');
+        var url = String(state.updateUrl || U.storageGet('updateUrl', '') || '').replace(/^\s+|\s+$/g, '');
+        if (url && !/^https?:\/\//i.test(url) && base) {
+            url = base + (url.charAt(0) === '/' ? '' : '/apk/') + url;
+        }
+        if (window.AndrozonNative && window.AndrozonNative.installUpdate) {
+            var apkTarget = url;
+            if (!apkTarget || /\.wgt(\?|$)/i.test(apkTarget) || !/^https?:\/\//i.test(apkTarget)) {
+                apkTarget = base ? (base + '/apk/?download=1') : '';
+            }
+            if (apkTarget) {
+                try {
+                    if (window.AZDiag && window.AZDiag.log) {
+                        window.AZDiag.log('UPDATER', 'openUpdate -> installUpdate(' + apkTarget + ')');
+                    }
+                    window.AndrozonNative.installUpdate(apkTarget);
+                    return;
+                } catch (eUpd) {
+                    if (window.AZDiag && window.AZDiag.log) {
+                        window.AZDiag.log('UPDATER', 'installUpdate throw: ' + eUpd);
+                    }
+                }
+            }
         }
         if (!url) {
             var site = (window.ANDROZON.support && window.ANDROZON.support.site) || '';

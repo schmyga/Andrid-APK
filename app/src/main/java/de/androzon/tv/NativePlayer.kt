@@ -764,9 +764,24 @@ class NativePlayer(
             val cls = Class.forName("androidx.media3.decoder.ffmpeg.FfmpegLibrary")
             ffOk = cls.getMethod("isAvailable").invoke(null) as Boolean
             if (ffOk) ffVersion = cls.getMethod("getVersion").invoke(null) as String
-            val has = cls.getMethod("hasDecoder", String::class.java)
-            for (name in listOf("mp3", "ac3", "eac3", "dca", "mlp", "truehd", "aac", "flac", "alac", "opus", "vorbis", "amrnb", "amrwb", "pcm_mulaw", "pcm_alaw", "h264", "hevc")) {
-                dec.put(name, ffOk && (has.invoke(null, name) as Boolean))
+            val sup = cls.getMethod("supportsFormat", String::class.java)
+            val probeMimes = listOf(
+                "mp3" to MimeTypes.AUDIO_MPEG,
+                "mp2" to MimeTypes.AUDIO_MPEG_L2,
+                "ac3" to MimeTypes.AUDIO_AC3,
+                "eac3" to MimeTypes.AUDIO_E_AC3,
+                "dca" to MimeTypes.AUDIO_DTS,
+                "truehd" to MimeTypes.AUDIO_TRUEHD,
+                "aac" to MimeTypes.AUDIO_AAC,
+                "flac" to MimeTypes.AUDIO_FLAC,
+                "alac" to MimeTypes.AUDIO_ALAC,
+                "opus" to MimeTypes.AUDIO_OPUS,
+                "vorbis" to MimeTypes.AUDIO_VORBIS,
+                "pcm_mulaw" to MimeTypes.AUDIO_MLAW,
+                "pcm_alaw" to MimeTypes.AUDIO_ALAW
+            )
+            for ((name, mime) in probeMimes) {
+                dec.put(name, ffOk && (sup.invoke(null, mime) as Boolean))
             }
         } catch (e: Throwable) {
             o.put("ffmpegError", e.toString())

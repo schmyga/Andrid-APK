@@ -16,14 +16,22 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
@@ -33,15 +41,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Полный бортовой самописец (Flight Recorder) для диагностики на реальных устройствах:
  *  • пишет все действия (клавиши, касания, переходы UI, сетевые XHR, события ExoPlayer,
- *    ошибки сегментов HLS, память, жизненный цикл) от первой миллисекунды старта;
+ *    ошибки сегментов HLS, память, жизненный цикл, шаги обновления APK) со старта;
  *  • хранит текущий сеанс (session-current.log), предыдущий сеанс до перезапуска
  *    (session-prev.log) и отдельный снимок последнего зависания/сбоя (last-freeze.log),
  *    который НЕ затирается обычными перезапусками;
  *  • сторожевой поток каждые 2 с проверяет отзывчивость главного потока Android и
  *    потока JS в WebView — при подвисании >3 с снимает полный стек потоков и состояние UI;
- *  • по кнопке в Настройках выгружает единый .txt в Загрузки (Downloads), отправляет
- *    копию на портал (/apk/log.php, удобно для ТВ-приставок) и на телефоне открывает
- *    системное меню «Поделиться».
+ *  • по кнопке в Настройках сохраняет .txt в Загрузки (Downloads), поднимает встроенный
+ *    локальный Wi-Fi HTTP-сервер (http://<IP-приставки>:8899) с QR-кодом для мгновенного
+ *    скачивания лога на телефон без флешек и дополнительно отправляет копию на портал
+ *    (/apk/log.php), если скрипт размещён на сервере.
  */
 class FlightRecorder(context: Context) {
 
@@ -68,6 +77,16 @@ class FlightRecorder(context: Context) {
     @Volatile private var pongElapsed: Long = SystemClock.elapsedRealtime()
     private var mainFrozenReported = false
     private var jsFrozenReported = false
+
+    // Состояние последнего выгруженного файла и встроенного Wi-Fi HTTP-сервера
+    @Volatile private var lastShareFile: File? = null
+    @Volatile private var servedFileName: String = "AndrozonTV-log.txt"
+    @Volatile private var servedBytes: ByteArray = ByteArray(0)
+    @Volatile private var servedTextPreview: String = ""
+    private val httpLock = Any()
+    private var httpSocket: ServerSocket? = null
+    private var httpPort: Int = 0
+    @Volatile private var httpStopAtElapsed: Long = 0L
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val fileTsFmt = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
@@ -104,11 +123,12 @@ class FlightRecorder(context: Context) {
 
     fun close() {
         running = false
+        stopHttpServer()
     }
 
     fun hasLastFreeze(): Boolean = freezeFile.isFile && freezeFile.length() > 0L
 
-    /* ---------------- выгрузка лога ---------------- */
+    /* ---------------- выгрузка лога и Wi-Fi раздача ---------------- */
 
     fun export(
         activity: Activity,
@@ -124,64 +144,319 @@ class FlightRecorder(context: Context) {
         Thread({
             try {
                 // даём очереди записи сбросить последние строки на диск
-                Thread.sleep(120)
+                Thread.sleep(150)
                 val ts = synchronized(fileTsFmt) { fileTsFmt.format(Date()) }
                 val safeDev = deviceId.replace(Regex("[^A-Za-z0-9_-]"), "").takeLast(12).ifEmpty { "dev" }
                 val fileName = "AndrozonTV-log-$ts-$safeDev.txt"
                 val reportText = buildFullReport(deviceId, isTv)
+                val reportBytes = reportText.toByteArray(Charsets.UTF_8)
 
-                // 1. Внутренний файл для FileProvider («Поделиться»)
+                // 1. Внутренний файл для FileProvider («Поделиться» на телефоне)
                 val shareDir = File(activity.cacheDir, "updates").apply { mkdirs() }
                 val shareFile = File(shareDir, fileName)
-                shareFile.writeText(reportText, Charsets.UTF_8)
+                shareFile.writeBytes(reportBytes)
+                lastShareFile = shareFile
 
-                // 2. Копия в общедоступную папку Download (Загрузки)
-                val savedWhere = saveToDownloads(activity, fileName, reportText)
+                // 2. Копия в общедоступную папку Download (Загрузки) с полным путём
+                val fullPath = saveToDownloads(activity, fileName, reportBytes)
 
-                // 3. Отправка копии на сервер портала (/apk/log.php), если скрипт размещён
-                val uploadedId = uploadToPortal(portalUrl, deviceId, fileName, reportText)
+                // 3. Встроенный локальный HTTP-сервер в домашней сети Wi-Fi / LAN
+                val (lanUrl, dlUrl) = startOrUpdateHttpServer(fileName, reportBytes, reportText)
 
-                val summaryParts = ArrayList<String>()
-                if (savedWhere.isNotBlank()) summaryParts.add(savedWhere)
-                if (uploadedId.isNotBlank()) summaryParts.add("сервер #$uploadedId")
-                val summary = if (summaryParts.isNotEmpty()) {
-                    summaryParts.joinToString(" · ")
-                } else {
-                    shareFile.name
+                // 4. Необязательная отправка копии на сервер портала (/apk/log.php), если есть
+                val uploadedId = uploadToPortal(portalUrl, deviceId, fileName, reportBytes)
+
+                val highlights = buildHighlights()
+                val sizeKb = ((reportBytes.size + 1023) / 1024).coerceAtLeast(1)
+
+                log(
+                    "DIAG",
+                    "Log exported: path=$fullPath lan=$lanUrl server=$uploadedId (${reportBytes.size} bytes)"
+                )
+
+                val payload = JSONObject().apply {
+                    put("fileName", fileName)
+                    put("fullPath", fullPath.ifBlank { shareFile.absolutePath })
+                    put("lanUrl", lanUrl)
+                    put("dlUrl", dlUrl)
+                    put("serverId", uploadedId)
+                    put("sizeKb", sizeKb)
+                    put("isTv", isTv)
+                    put("highlights", highlights)
                 }
-                log("DIAG", "Log exported: $summary (${reportText.length} chars)")
 
-                if (!isTv) {
-                    main.post {
-                        try {
-                            val uri = FileProvider.getUriForFile(
-                                activity,
-                                "${activity.packageName}.fileprovider",
-                                shareFile
-                            )
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, fileName)
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            activity.startActivity(
-                                Intent.createChooser(send, fileName)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        } catch (e: Throwable) {
-                            Log.w(TAG, "Share chooser failed: ${e.message}")
-                        }
-                    }
-                }
                 exporting.set(false)
-                emit("ok", summary)
+                emit("ok_json", payload.toString())
             } catch (e: Throwable) {
                 Log.w(TAG, "Log export failed: ${e.message}")
                 exporting.set(false)
                 emit("error", e.message ?: "export_failed")
             }
         }, "az-log-export").start()
+    }
+
+    /** Открывает системное меню «Поделиться» для последнего сохранённого лога (на телефоне). */
+    fun shareLastLog(activity: Activity): Boolean {
+        val f = lastShareFile ?: return false
+        if (!f.isFile) return false
+        main.post {
+            try {
+                val uri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    f
+                )
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, f.name)
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivity(
+                    Intent.createChooser(send, f.name)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (e: Throwable) {
+                Log.w(TAG, "Share chooser failed: ${e.message}")
+            }
+        }
+        return true
+    }
+
+    fun stopHttpServer() {
+        synchronized(httpLock) {
+            try {
+                httpSocket?.close()
+            } catch (_: Throwable) {
+            }
+            httpSocket = null
+            httpPort = 0
+        }
+    }
+
+    private fun startOrUpdateHttpServer(
+        fileName: String,
+        bytes: ByteArray,
+        text: String
+    ): Pair<String, String> {
+        servedFileName = fileName
+        servedBytes = bytes
+        servedTextPreview = if (text.length <= 260_000) {
+            text
+        } else {
+            text.take(40_000) + "\n\n... [полный лог скачайте кнопкой выше] ...\n\n" + text.takeLast(200_000)
+        }
+        httpStopAtElapsed = SystemClock.elapsedRealtime() + 15 * 60_000L
+
+        val ip = findLanIpv4()
+        val port = ensureHttpListening()
+        if (ip.isBlank() || port <= 0) return "" to ""
+        val base = "http://$ip:$port"
+        return base to "$base/dl"
+    }
+
+    private fun ensureHttpListening(): Int {
+        synchronized(httpLock) {
+            val existing = httpSocket
+            if (existing != null && !existing.isClosed && httpPort > 0) {
+                return httpPort
+            }
+            var bound: ServerSocket? = null
+            val candidates = (8899..8909).toList() + listOf(0)
+            for (p in candidates) {
+                try {
+                    val s = ServerSocket()
+                    s.reuseAddress = true
+                    s.bind(InetSocketAddress("0.0.0.0", p), 16)
+                    bound = s
+                    break
+                } catch (_: Throwable) {
+                }
+            }
+            val server = bound ?: return 0
+            httpSocket = server
+            httpPort = server.localPort
+
+            Thread({
+                try {
+                    server.soTimeout = 5_000
+                    while (running && !server.isClosed) {
+                        if (SystemClock.elapsedRealtime() > httpStopAtElapsed) {
+                            stopHttpServer()
+                            break
+                        }
+                        val client = try {
+                            server.accept()
+                        } catch (_: java.net.SocketTimeoutException) {
+                            continue
+                        } catch (_: Throwable) {
+                            break
+                        }
+                        Thread({ handleHttpClient(client) }, "az-log-http-client").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    try { server.close() } catch (_: Throwable) {}
+                }
+            }, "az-log-http").apply {
+                isDaemon = true
+                start()
+            }
+            return httpPort
+        }
+    }
+
+    private fun handleHttpClient(socket: Socket) {
+        socket.use { s ->
+            try {
+                s.soTimeout = 10_000
+                httpStopAtElapsed = SystemClock.elapsedRealtime() + 15 * 60_000L
+                val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                val reqLine = reader.readLine() ?: return
+                // дочитываем заголовки запроса до пустой строки
+                while (true) {
+                    val h = reader.readLine() ?: break
+                    if (h.isEmpty()) break
+                }
+                val parts = reqLine.split(' ')
+                val rawPath = if (parts.size >= 2) parts[1].substringBefore('?') else "/"
+                val out = s.getOutputStream()
+                val fname = servedFileName
+                val data = servedBytes
+
+                if (rawPath.equals("/dl", ignoreCase = true) ||
+                    rawPath.endsWith(".txt", ignoreCase = true)
+                ) {
+                    val hdr = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: text/plain; charset=utf-8\r\n")
+                        append("Content-Disposition: attachment; filename=\"").append(fname).append("\"\r\n")
+                        append("Content-Length: ").append(data.size).append("\r\n")
+                        append("Cache-Control: no-store\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }.toByteArray(Charsets.UTF_8)
+                    out.write(hdr)
+                    out.write(data)
+                    out.flush()
+                    log("DIAG", "Wi-Fi log downloaded by ${s.inetAddress?.hostAddress}")
+                } else {
+                    val escaped = htmlEscape(servedTextPreview)
+                    val kb = ((data.size + 1023) / 1024).coerceAtLeast(1)
+                    val html = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AndrozonTV Log</title>
+<style>
+body{margin:0;padding:16px;background:#111318;color:#e8eaed;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}
+.card{background:#1b1f27;border:1px solid #2e3543;border-radius:12px;padding:16px;margin-bottom:16px}
+h1{font-size:18px;margin:0 0 6px;color:#fff}
+.meta{font-size:13px;color:#9aa4b2;margin-bottom:14px;word-break:break-all}
+.btn{display:block;text-align:center;background:#238636;color:#fff;text-decoration:none;font-weight:700;font-size:16px;padding:14px 18px;border-radius:10px}
+pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;font-size:12px;line-height:1.45;overflow-x:auto;white-space:pre-wrap;word-break:break-word;color:#d1d7e0}
+</style></head><body>
+<div class="card">
+  <h1>AndrozonTV ${BuildConfig.WEB_VERSION} — Диагностический лог</h1>
+  <div class="meta">${htmlEscape(fname)} · ${kb} КБ · ${htmlEscape(Build.MANUFACTURER + " " + Build.MODEL)}</div>
+  <a class="btn" href="/${htmlEscape(fname)}" download="${htmlEscape(fname)}">⬇ Скачать файл лога (.txt)</a>
+</div>
+<pre>$escaped</pre>
+</body></html>""".toByteArray(Charsets.UTF_8)
+                    val hdr = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: text/html; charset=utf-8\r\n")
+                        append("Content-Length: ").append(html.size).append("\r\n")
+                        append("Cache-Control: no-store\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }.toByteArray(Charsets.UTF_8)
+                    out.write(hdr)
+                    out.write(html)
+                    out.flush()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun htmlEscape(s: String): String {
+        val sb = StringBuilder(s.length + 64)
+        for (c in s) {
+            when (c) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                else -> sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun findLanIpv4(): String {
+        return try {
+            var bestScore = -1
+            var bestIp = ""
+            val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+            for (nif in ifaces) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase(Locale.US)
+                if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("dummy") || name.startsWith("rmnet")) {
+                    continue
+                }
+                for (addr in Collections.list(nif.inetAddresses)) {
+                    if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) continue
+                    val ip = addr.hostAddress ?: continue
+                    var score = 10
+                    if (addr.isSiteLocalAddress) score += 40
+                    if (name.startsWith("eth") || name.startsWith("wlan") || name.startsWith("en")) score += 25
+                    if (ip.startsWith("192.168.")) score += 10
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIp = ip
+                    }
+                }
+            }
+            bestIp
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun buildHighlights(): String {
+        val sb = StringBuilder(8192)
+        try {
+            if (freezeFile.isFile && freezeFile.length() > 0L) {
+                sb.appendLine("⚠ ОБНАРУЖЕН СНИМОК ЗАВИСАНИЯ / СБОЯ (last-freeze.log):")
+                readTailText(freezeFile, 6 * 1024).lineSequence().take(16).forEach { sb.appendLine(it) }
+                sb.appendLine()
+            }
+            if (currentFile.isFile && currentFile.length() > 0L) {
+                val lines = readTailText(currentFile, 220 * 1024).lines().filter { it.isNotBlank() }
+                val notable = lines.filter { line ->
+                    line.contains("[FREEZE]") ||
+                        line.contains("[JS-FREEZE]") ||
+                        line.contains("[CRASH]") ||
+                        line.contains("[JS-ERR]") ||
+                        line.contains("[HTTP-ERR]") ||
+                        line.contains("[UPDATER]") ||
+                        line.contains("TIMEOUT") ||
+                        line.contains("playerError") ||
+                        line.contains("[PLAYER] error") ||
+                        line.contains("audioStall")
+                }
+                if (notable.isNotEmpty()) {
+                    sb.appendLine("--- Важные события / ошибки сеанса (${notable.size}) ---")
+                    notable.takeLast(18).forEach { sb.appendLine(it) }
+                    sb.appendLine()
+                }
+                sb.appendLine("--- Последние строки текущего сеанса ---")
+                lines.takeLast(22).forEach { sb.appendLine(it) }
+            }
+        } catch (_: Throwable) {
+        }
+        return sb.toString().trim()
     }
 
     /* ---------------- внутреннее устройство ---------------- */
@@ -428,8 +703,15 @@ class FlightRecorder(context: Context) {
         }
     }
 
-    private fun saveToDownloads(activity: Activity, fileName: String, content: String): String {
-        val bytes = content.toByteArray(Charsets.UTF_8)
+    private fun saveToDownloads(activity: Activity, fileName: String, bytes: ByteArray): String {
+        @Suppress("DEPRECATION")
+        val pubDownloadsPath = try {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+                ?: "/storage/emulated/0/Download"
+        } catch (_: Throwable) {
+            "/storage/emulated/0/Download"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 val values = ContentValues().apply {
@@ -441,7 +723,7 @@ class FlightRecorder(context: Context) {
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 if (uri != null) {
                     resolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    return "Download/$fileName"
+                    return "$pubDownloadsPath/$fileName"
                 }
             } catch (e: Throwable) {
                 Log.w(TAG, "MediaStore Downloads write failed: ${e.message}")
@@ -453,7 +735,7 @@ class FlightRecorder(context: Context) {
             if (pubDir != null && (pubDir.exists() || pubDir.mkdirs())) {
                 val f = File(pubDir, fileName)
                 f.writeBytes(bytes)
-                return "Download/$fileName"
+                return f.absolutePath
             }
         } catch (_: Throwable) {
         }
@@ -470,7 +752,7 @@ class FlightRecorder(context: Context) {
         }
     }
 
-    private fun uploadToPortal(portalUrl: String, deviceId: String, fileName: String, content: String): String {
+    private fun uploadToPortal(portalUrl: String, deviceId: String, fileName: String, data: ByteArray): String {
         val base = portalUrl.trim().trimEnd('/')
         if (!base.startsWith("http://", ignoreCase = true) && !base.startsWith("https://", ignoreCase = true)) {
             return ""
@@ -483,12 +765,11 @@ class FlightRecorder(context: Context) {
             conn = (URL(u).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 10_000
-                readTimeout = 20_000
+                connectTimeout = 8_000
+                readTimeout = 15_000
                 setRequestProperty("Content-Type", "text/plain; charset=utf-8")
                 setRequestProperty("User-Agent", "AndrozonTV/${BuildConfig.WEB_VERSION} (Diag)")
             }
-            val data = content.toByteArray(Charsets.UTF_8)
             conn.outputStream.use { it.write(data) }
             val code = conn.responseCode
             if (code !in 200..299) return ""

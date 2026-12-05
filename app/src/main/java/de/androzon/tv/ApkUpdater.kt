@@ -15,6 +15,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -24,25 +25,36 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  3. на Android 8+ проверяет право REQUEST_INSTALL_PACKAGES и при необходимости
  *     открывает системный переключатель для AndrozonTV, а при возврате продолжает
  *     установку без повторного скачивания;
- *  4. запускает стандартный установщик Android через FileProvider.
+ *  4. запускает стандартный установщик Android через FileProvider (с fallback
+ *     ACTION_INSTALL_PACKAGE для урезанных прошивок ТВ-приставок).
  */
 class ApkUpdater(
     private val activity: Activity,
+    private val recorder: FlightRecorder? = null,
     private val emit: (state: String, value: String?) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val busy = AtomicBoolean(false)
     @Volatile private var pendingApk: File? = null
 
+    private fun logStep(msg: String) {
+        recorder?.log("UPDATER", msg)
+    }
+
     fun start(rawUrl: String) {
         val url = rawUrl.trim()
+        logStep("start requested url=$url busy=${busy.get()}")
         if (!url.startsWith("http://", ignoreCase = true) &&
             !url.startsWith("https://", ignoreCase = true)
         ) {
+            logStep("rejected bad_url=$url")
             emit("error", "bad_url")
             return
         }
-        if (!busy.compareAndSet(false, true)) return
+        if (!busy.compareAndSet(false, true)) {
+            logStep("already downloading, ignoring duplicate click")
+            return
+        }
         pendingApk = null
         emit("progress", "0")
 
@@ -50,6 +62,7 @@ class ApkUpdater(
             try {
                 val apkFile = downloadApk(url)
                 if (!isValidApk(apkFile)) {
+                    logStep("invalid APK archive (len=${apkFile.length()})")
                     apkFile.delete()
                     busy.set(false)
                     emit("error", "bad_apk")
@@ -59,6 +72,7 @@ class ApkUpdater(
                 main.post { installApk(apkFile) }
             } catch (e: Throwable) {
                 Log.w(TAG, "APK update download failed: ${e.message}")
+                logStep("download error: ${e.javaClass.simpleName}: ${e.message}")
                 busy.set(false)
                 emit("error", e.message ?: "network")
             }
@@ -75,8 +89,10 @@ class ApkUpdater(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !activity.packageManager.canRequestPackageInstalls()
         ) {
+            logStep("resumePendingInstall: still no canRequestPackageInstalls")
             return
         }
+        logStep("resumePendingInstall: permission granted, launching installer")
         pendingApk = null
         launchInstaller(apk)
     }
@@ -85,6 +101,7 @@ class ApkUpdater(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !activity.packageManager.canRequestPackageInstalls()
         ) {
+            logStep("requesting MANAGE_UNKNOWN_APP_SOURCES permission")
             pendingApk = apkFile
             emit("permission", null)
             try {
@@ -95,6 +112,7 @@ class ApkUpdater(
                 activity.startActivity(intent)
                 return
             } catch (e: Throwable) {
+                logStep("MANAGE_UNKNOWN_APP_SOURCES unavailable: ${e.message}")
                 try {
                     activity.startActivity(
                         Intent(Settings.ACTION_SECURITY_SETTINGS)
@@ -117,14 +135,28 @@ class ApkUpdater(
                 "${activity.packageName}.fileprovider",
                 apkFile
             )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            logStep("launching package installer uri=$uri size=${apkFile.length()}")
             emit("installing", null)
-            activity.startActivity(intent)
+            try {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivity(intent)
+            } catch (e1: Throwable) {
+                logStep("ACTION_VIEW installer failed (${e1.message}), trying ACTION_INSTALL_PACKAGE")
+                @Suppress("DEPRECATION")
+                val fallback = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivity(fallback)
+            }
         } catch (e: Throwable) {
             Log.w(TAG, "APK installer launch failed: ${e.message}")
+            logStep("installer launch failed: ${e.javaClass.simpleName}: ${e.message}")
             emit("error", e.message ?: "installer")
         }
     }
@@ -139,12 +171,14 @@ class ApkUpdater(
         val conn = openFollowRedirects(startUrl)
         try {
             val code = conn.responseCode
+            val total = conn.contentLengthLong
+            logStep("HTTP $code contentLength=$total contentType=${conn.contentType} finalUrl=${conn.url}")
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
-            val total = conn.contentLengthLong
             var readTotal = 0L
             var lastPct = 0
+            var lastMbMark = 0L
 
             conn.inputStream.use { input ->
                 FileOutputStream(tmpFile).use { output ->
@@ -160,14 +194,19 @@ class ApkUpdater(
                                 lastPct = pct
                                 emit("progress", pct.toString())
                             }
+                        } else if (readTotal - lastMbMark >= 512 * 1024L) {
+                            lastMbMark = readTotal
+                            val mb = String.format(Locale.US, "%.1f", readTotal / 1048576.0)
+                            emit("progress_mb", mb)
                         }
                     }
                     output.fd.sync()
                 }
             }
+            logStep("download finished bytes=$readTotal")
             if (readTotal < 64 * 1024) {
                 tmpFile.delete()
-                throw IllegalStateException("too_small")
+                throw IllegalStateException("too_small (${readTotal}B)")
             }
             if (outFile.exists()) outFile.delete()
             if (!tmpFile.renameTo(outFile)) {
@@ -190,6 +229,8 @@ class ApkUpdater(
                 readTimeout = 45_000
                 setRequestProperty("User-Agent", "AndrozonTV/${BuildConfig.WEB_VERSION} (Android)")
                 setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                // просим сервер не сжимать бинарный APK в gzip, чтобы сохранить Content-Length
+                setRequestProperty("Accept-Encoding", "identity")
             }
             val code = conn.responseCode
             if (code in 300..399) {
@@ -197,6 +238,7 @@ class ApkUpdater(
                 conn.disconnect()
                 if (loc.isNullOrBlank()) throw IllegalStateException("HTTP $code")
                 current = URL(current, loc)
+                logStep("redirect #$hop -> $current")
                 continue
             }
             return conn
@@ -221,8 +263,12 @@ class ApkUpdater(
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(file.absolutePath, 0)
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            logStep("getPackageArchiveInfo error: ${e.message}")
             null
+        }
+        if (info != null) {
+            logStep("archive verified pkg=${info.packageName} ver=${info.versionName}")
         }
         return info != null && !info.packageName.isNullOrBlank()
     }

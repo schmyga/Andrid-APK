@@ -69,24 +69,437 @@
             exporting: 'Сохранение лога диагностики…',
             ok: 'Лог сохранён: {where}',
             err: 'Не удалось сохранить лог',
-            hasFreeze: 'Зафиксирован дамп прошлого сбоя/зависания'
+            hasFreeze: 'Зафиксирован дамп прошлого сбоя/зависания',
+            modalTitle: 'Журнал диагностики готов',
+            modalSub: 'Скачайте файл .txt на телефон по Wi-Fi или заберите из папки Download',
+            wifiHint: 'Наведите камеру телефона на QR-код или откройте этот адрес в браузере телефона / компьютера (в той же сети Wi-Fi):',
+            noWifi: 'Локальная сеть Wi-Fi/LAN не обнаружена — используйте путь к файлу ниже.',
+            pathLabel: 'Файл сохранён в памяти устройства:',
+            srvLabel: 'Копия на сервере: #',
+            rhead: 'Сводка ошибок и последние строки сеанса:',
+            fhintTv: '▲ ▼ — прокрутка лога · OK или BACK — закрыть окно',
+            fhintTouch: 'Прокрутите лог пальцем или отправьте файл кнопкой «Поделиться»',
+            shareBtn: 'Поделиться файлом',
+            closeBtn: 'Закрыть',
+            backBtn: '← Назад'
         },
         de: {
             exporting: 'Diagnoseprotokoll wird gespeichert…',
             ok: 'Protokoll gespeichert: {where}',
             err: 'Protokoll konnte nicht gespeichert werden',
-            hasFreeze: 'Absturz-/Hänger-Dump vorhanden'
+            hasFreeze: 'Absturz-/Hänger-Dump vorhanden',
+            modalTitle: 'Diagnoseprotokoll bereit',
+            modalSub: 'Laden Sie die .txt-Datei per WLAN aufs Handy oder aus dem Ordner Download',
+            wifiHint: 'QR-Code mit der Handykamera scannen oder diese Adresse im Browser öffnen (gleiches WLAN):',
+            noWifi: 'Kein lokales WLAN/LAN erkannt — nutzen Sie den Dateipfad unten.',
+            pathLabel: 'Gespeicherte Datei auf dem Gerät:',
+            srvLabel: 'Server-Kopie: #',
+            rhead: 'Fehlerübersicht & letzte Zeilen:',
+            fhintTv: '▲ ▼ — Protokoll scrollen · OK oder BACK — schließen',
+            fhintTouch: 'Protokoll wischen oder per „Teilen“ senden',
+            shareBtn: 'Datei teilen',
+            closeBtn: 'Schließen',
+            backBtn: '← Zurück'
         },
         en: {
             exporting: 'Saving diagnostic log…',
             ok: 'Log saved: {where}',
             err: 'Could not save diagnostic log',
-            hasFreeze: 'Previous freeze/crash dump captured'
+            hasFreeze: 'Previous freeze/crash dump captured',
+            modalTitle: 'Diagnostic log is ready',
+            modalSub: 'Download the .txt file to your phone over Wi-Fi or from the Download folder',
+            wifiHint: 'Scan the QR code with your phone camera or open this address in your phone/PC browser (same Wi-Fi):',
+            noWifi: 'No local Wi-Fi/LAN IP detected — use the file path below.',
+            pathLabel: 'Saved on device at:',
+            srvLabel: 'Server copy: #',
+            rhead: 'Highlights & recent session lines:',
+            fhintTv: '▲ ▼ — scroll log · OK or BACK — close',
+            fhintTouch: 'Swipe to scroll or tap Share to send the file',
+            shareBtn: 'Share file',
+            closeBtn: 'Close',
+            backBtn: '← Back'
         }
     };
 
+    /* Встроенный автономный генератор QR-кода (ISO/IEC 18004, Byte, ECC-L, до 134 байт → SVG) */
+    var qrSvgDataUri = (function () {
+        var VERS = [
+            null,
+            [26, 7, 1, 0],
+            [44, 10, 1, 18],
+            [70, 15, 1, 22],
+            [100, 20, 1, 26],
+            [134, 26, 1, 30],
+            [172, 18, 2, 34]
+        ];
+        var FORMAT_L_MASK0 = 0x77C4;
+        var EXP = new Array(512), LOG = new Array(256);
+        (function () {
+            var x = 1, i;
+            for (i = 0; i < 255; i++) {
+                EXP[i] = x;
+                LOG[x] = i;
+                x <<= 1;
+                if (x & 256) x ^= 0x11d;
+            }
+            for (i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+        })();
+
+        function gfMul(a, b) { return (a && b) ? EXP[LOG[a] + LOG[b]] : 0; }
+
+        function rsEncode(data, ecLen) {
+            var gen = [1], i, j;
+            for (i = 0; i < ecLen; i++) {
+                var next = new Array(gen.length + 1);
+                for (j = 0; j < next.length; j++) next[j] = 0;
+                for (j = 0; j < gen.length; j++) {
+                    next[j] ^= gen[j];
+                    next[j + 1] ^= gfMul(gen[j], EXP[i]);
+                }
+                gen = next;
+            }
+            var rem = new Array(ecLen);
+            for (i = 0; i < ecLen; i++) rem[i] = 0;
+            for (i = 0; i < data.length; i++) {
+                var factor = data[i] ^ rem.shift();
+                rem.push(0);
+                for (j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+            }
+            return rem;
+        }
+
+        function utf8Bytes(str) {
+            var s = unescape(encodeURIComponent(String(str || '')));
+            var out = [];
+            for (var i = 0; i < s.length; i++) out.push(s.charCodeAt(i) & 255);
+            return out;
+        }
+
+        return function (text) {
+            var bytes = utf8Bytes(text);
+            if (!bytes.length) return '';
+            var ver = 0, spec = null;
+            for (var v = 1; v <= 6; v++) {
+                var dataCap = VERS[v][0] - VERS[v][1] * VERS[v][2];
+                if (bytes.length + 2 <= dataCap) { ver = v; spec = VERS[v]; break; }
+            }
+            if (!spec) return '';
+            var totalCw = spec[0], ecLen = spec[1], blocks = spec[2], align = spec[3];
+            var dataCw = totalCw - ecLen * blocks;
+
+            var bits = [];
+            function pushBits(val, len) {
+                for (var b = len - 1; b >= 0; b--) bits.push((val >>> b) & 1);
+            }
+            pushBits(4, 4);
+            pushBits(bytes.length, 8);
+            for (var bi = 0; bi < bytes.length; bi++) pushBits(bytes[bi], 8);
+            var maxBits = dataCw * 8;
+            pushBits(0, Math.min(4, maxBits - bits.length));
+            while (bits.length % 8 !== 0) bits.push(0);
+            var pads = [0xEC, 0x11], pi = 0;
+            while (bits.length < maxBits) { pushBits(pads[pi & 1], 8); pi++; }
+
+            var data = [];
+            for (var ci = 0; ci < dataCw; ci++) {
+                var byteVal = 0;
+                for (var bit = 0; bit < 8; bit++) byteVal = (byteVal << 1) | bits[ci * 8 + bit];
+                data.push(byteVal);
+            }
+
+            var codewords = [];
+            if (blocks === 1) {
+                codewords = data.concat(rsEncode(data, ecLen));
+            } else {
+                var half = dataCw / 2;
+                var d1 = data.slice(0, half), d2 = data.slice(half);
+                var e1 = rsEncode(d1, ecLen), e2 = rsEncode(d2, ecLen);
+                for (var k = 0; k < half; k++) codewords.push(d1[k], d2[k]);
+                for (var ek = 0; ek < ecLen; ek++) codewords.push(e1[ek], e2[ek]);
+            }
+
+            var size = ver * 4 + 17;
+            var mod = [], isFunc = [];
+            for (var r = 0; r < size; r++) {
+                mod[r] = new Array(size);
+                isFunc[r] = new Array(size);
+            }
+            function setF(r2, c2, dark) {
+                if (r2 < 0 || c2 < 0 || r2 >= size || c2 >= size) return;
+                mod[r2][c2] = !!dark;
+                isFunc[r2][c2] = true;
+            }
+            function finder(r0, c0) {
+                for (var dy = -1; dy <= 7; dy++) {
+                    for (var dx = -1; dx <= 7; dx++) {
+                        var dist = Math.max(Math.abs(dx - 3), Math.abs(dy - 3));
+                        setF(r0 + dy, c0 + dx, dist !== 2 && dist !== 4);
+                    }
+                }
+            }
+            finder(0, 0);
+            finder(0, size - 7);
+            finder(size - 7, 0);
+            for (var t = 8; t < size - 8; t++) {
+                setF(6, t, t % 2 === 0);
+                setF(t, 6, t % 2 === 0);
+            }
+            if (align > 0) {
+                for (var ay = -2; ay <= 2; ay++) {
+                    for (var ax = -2; ax <= 2; ax++) {
+                        setF(align + ay, align + ax, Math.max(Math.abs(ax), Math.abs(ay)) !== 1);
+                    }
+                }
+            }
+            setF(size - 8, 8, true);
+
+            for (var fi = 0; fi < 15; fi++) {
+                var fbit = ((FORMAT_L_MASK0 >>> fi) & 1) === 1;
+                if (fi < 6) setF(fi, 8, fbit);
+                else if (fi < 8) setF(fi + 1, 8, fbit);
+                else if (fi === 8) setF(8, 7, fbit);
+                else setF(8, 14 - fi, fbit);
+                if (fi < 8) setF(8, size - 1 - fi, fbit);
+                else setF(size - 15 + fi, 8, fbit);
+            }
+
+            var allBits = [];
+            for (var wi = 0; wi < codewords.length; wi++) {
+                for (var wb = 7; wb >= 0; wb--) allBits.push((codewords[wi] >>> wb) & 1);
+            }
+            var bitIdx = 0, upward = true;
+            for (var right = size - 1; right >= 1; right -= 2) {
+                if (right === 6) right = 5;
+                for (var vert = 0; vert < size; vert++) {
+                    var row = upward ? (size - 1 - vert) : vert;
+                    for (var j2 = 0; j2 < 2; j2++) {
+                        var col = right - j2;
+                        if (!isFunc[row][col]) {
+                            var dk = bitIdx < allBits.length ? (allBits[bitIdx++] === 1) : false;
+                            if ((row + col) % 2 === 0) dk = !dk;
+                            mod[row][col] = dk;
+                        }
+                    }
+                }
+                upward = !upward;
+            }
+
+            var pad = 3, dim = size + pad * 2, d = [];
+            for (var y = 0; y < size; y++) {
+                for (var x = 0; x < size; x++) {
+                    if (mod[y][x]) d.push('M' + (x + pad) + ',' + (y + pad) + 'h1v1h-1z');
+                }
+            }
+            var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" shape-rendering="crispEdges">' +
+                '<rect width="' + dim + '" height="' + dim + '" fill="#fff"/>' +
+                '<path d="' + d.join('') + '" fill="#000"/></svg>';
+            return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+        };
+    })();
+
+    var logModalEl = null;
+    var logModalOpen = false;
+    var logModalBtnIdx = 0;
+    var logModalBtns = [];
+    var logModalPre = null;
+
+    function closeLogModal() {
+        if (!logModalOpen) return;
+        logModalOpen = false;
+        if (logModalEl) logModalEl.className = '';
+        try { if (B && B.stopLogServer) B.stopLogServer(); } catch (e) {}
+    }
+
+    function focusLogModalBtn(idx) {
+        if (!logModalBtns.length) return;
+        logModalBtnIdx = Math.max(0, Math.min(logModalBtns.length - 1, idx));
+        for (var i = 0; i < logModalBtns.length; i++) {
+            logModalBtns[i].el.className = 'az-log-btn' +
+                (logModalBtns[i].primary ? ' primary' : '') +
+                (i === logModalBtnIdx ? ' focused' : '');
+        }
+    }
+
+    function openLogModal(info) {
+        var dt = pick(DIAG_TEXT);
+        var appRoot = document.getElementById('app') || document.body;
+        if (!logModalEl) {
+            logModalEl = document.createElement('div');
+            logModalEl.id = 'az-log-modal';
+            logModalEl.addEventListener('click', function (ev) {
+                if (ev.target === logModalEl) closeLogModal();
+            });
+            appRoot.appendChild(logModalEl);
+        }
+        while (logModalEl.firstChild) logModalEl.removeChild(logModalEl.firstChild);
+        logModalBtns = [];
+
+        var panel = document.createElement('div');
+        panel.className = 'az-log-panel';
+
+        var head = document.createElement('div');
+        head.className = 'az-log-head';
+        var hLeft = document.createElement('div');
+        var title = document.createElement('div');
+        title.className = 'az-log-title';
+        title.textContent = dt.modalTitle;
+        var sub = document.createElement('div');
+        sub.className = 'az-log-sub';
+        sub.textContent = dt.modalSub;
+        hLeft.appendChild(title);
+        hLeft.appendChild(sub);
+        head.appendChild(hLeft);
+        panel.appendChild(head);
+
+        var body = document.createElement('div');
+        body.className = 'az-log-body';
+
+        var left = document.createElement('div');
+        left.className = 'az-log-left';
+
+        var qrTarget = (info && (info.dlUrl || info.lanUrl)) || '';
+        if (qrTarget) {
+            var qrUri = qrSvgDataUri(qrTarget);
+            if (qrUri) {
+                var qrImg = document.createElement('img');
+                qrImg.className = 'az-log-qr';
+                qrImg.src = qrUri;
+                qrImg.alt = qrTarget;
+                left.appendChild(qrImg);
+            }
+            var urlNode = document.createElement('div');
+            urlNode.className = 'az-log-url';
+            urlNode.textContent = info.lanUrl || qrTarget;
+            left.appendChild(urlNode);
+
+            var wHint = document.createElement('div');
+            wHint.className = 'az-log-wifi-hint';
+            wHint.textContent = dt.wifiHint;
+            left.appendChild(wHint);
+        } else {
+            var noW = document.createElement('div');
+            noW.className = 'az-log-wifi-hint';
+            noW.textContent = dt.noWifi;
+            left.appendChild(noW);
+        }
+
+        var pathBox = document.createElement('div');
+        pathBox.className = 'az-log-path-box';
+        var pLab = document.createElement('div');
+        pLab.className = 'az-log-path-label';
+        pLab.textContent = dt.pathLabel + (info && info.sizeKb ? ' (' + info.sizeKb + ' KB)' : '');
+        var pVal = document.createElement('div');
+        pVal.className = 'az-log-path-val';
+        var pText = (info && info.fullPath) || 'Download';
+        if (info && info.serverId) pText += '\n' + dt.srvLabel + info.serverId;
+        pVal.textContent = pText;
+        pathBox.appendChild(pLab);
+        pathBox.appendChild(pVal);
+        left.appendChild(pathBox);
+
+        var right = document.createElement('div');
+        right.className = 'az-log-right';
+        var rHead = document.createElement('div');
+        rHead.className = 'az-log-rhead';
+        rHead.textContent = dt.rhead;
+        logModalPre = document.createElement('pre');
+        logModalPre.className = 'az-log-pre';
+        logModalPre.textContent = (info && info.highlights) || '(OK)';
+        right.appendChild(rHead);
+        right.appendChild(logModalPre);
+
+        body.appendChild(left);
+        body.appendChild(right);
+        panel.appendChild(body);
+
+        var foot = document.createElement('div');
+        foot.className = 'az-log-foot';
+        var fHint = document.createElement('div');
+        fHint.className = 'az-log-fhint';
+        fHint.textContent = IS_TV ? dt.fhintTv : dt.fhintTouch;
+        foot.appendChild(fHint);
+
+        var btns = document.createElement('div');
+        btns.className = 'az-log-btns';
+
+        if (!IS_TV && B && B.shareExportedLog) {
+            var shareBtn = document.createElement('div');
+            shareBtn.className = 'az-log-btn primary';
+            shareBtn.textContent = dt.shareBtn;
+            shareBtn.addEventListener('click', function () {
+                try { B.shareExportedLog(); } catch (e) {}
+            });
+            btns.appendChild(shareBtn);
+            logModalBtns.push({
+                el: shareBtn,
+                primary: true,
+                run: function () { try { B.shareExportedLog(); } catch (e) {} }
+            });
+        }
+
+        var closeBtn = document.createElement('div');
+        closeBtn.className = 'az-log-btn' + (IS_TV ? ' primary' : '');
+        closeBtn.textContent = dt.closeBtn;
+        closeBtn.addEventListener('click', function () { closeLogModal(); });
+        btns.appendChild(closeBtn);
+        logModalBtns.push({
+            el: closeBtn,
+            primary: IS_TV,
+            run: function () { closeLogModal(); }
+        });
+
+        foot.appendChild(btns);
+        panel.appendChild(foot);
+        logModalEl.appendChild(panel);
+        logModalEl.className = 'show';
+        logModalOpen = true;
+        focusLogModalBtn(0);
+    }
+
+    document.addEventListener('keydown', function (ev) {
+        if (!logModalOpen) return;
+        var c = ev.keyCode || ev.which || 0;
+        if (c === 10009 || c === 27 || c === 8) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            closeLogModal();
+            return;
+        }
+        if (c === 38) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            if (logModalPre) logModalPre.scrollTop = Math.max(0, logModalPre.scrollTop - 120);
+            return;
+        }
+        if (c === 40) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            if (logModalPre) logModalPre.scrollTop += 120;
+            return;
+        }
+        if (c === 37) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            focusLogModalBtn(logModalBtnIdx - 1);
+            return;
+        }
+        if (c === 39) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            focusLogModalBtn(logModalBtnIdx + 1);
+            return;
+        }
+        if (c === 13) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            var b = logModalBtns[logModalBtnIdx];
+            if (b && b.run) b.run();
+        }
+    }, true);
+
     window.AZDiag = {
         log: dlog,
+        qrSvgDataUri: qrSvgDataUri,
         exportLogs: function () {
             try {
                 var portal = (window.ANDROZON && (window.ANDROZON.portal || window.ANDROZON.portalUrl)) || '';
@@ -95,6 +508,7 @@
                 dlog('JS-ERR', 'exportLogs failed: ' + (e && e.message ? e.message : e));
             }
         },
+        closeModal: closeLogModal,
         hasLastFreeze: function () {
             try { return !!(B && B.hasLastFreeze && B.hasLastFreeze()); } catch (e) { return false; }
         }
@@ -103,13 +517,19 @@
     window.__azDiagEvent = function (state, value) {
         try {
             var dt = pick(DIAG_TEXT);
+            if (state === 'ok_json') {
+                var info = {};
+                try { info = JSON.parse(String(value || '{}')); } catch (e0) {}
+                openLogModal(info);
+                return;
+            }
             if (!window.UI || !window.UI.toast) return;
             if (state === 'progress') {
                 window.UI.toast(dt.exporting);
             } else if (state === 'ok') {
                 window.UI.toast(dt.ok.replace('{where}', String(value || 'Download')));
             } else if (state === 'error') {
-                window.UI.toast(dt.err + (value ? ' (' + value + ')' : ''));
+                window.UI.toast(dt.err + (value ? ' (' + value + ')' : ''), true);
             }
         } catch (e) {}
     };
@@ -226,6 +646,9 @@
     (function startJsMonitors() {
         var lastTick = Date.now();
         var lastHb = 0;
+        function resetLagClock() { lastTick = Date.now(); }
+        document.addEventListener('visibilitychange', resetLagClock, false);
+        window.addEventListener('focus', resetLagClock, false);
         setInterval(function () {
             var now = Date.now();
             var delta = now - lastTick;
@@ -401,26 +824,42 @@
 
     /* События скачивания и установки APK-обновления из ApkUpdater.kt */
     var lastUpdBucket = -1;
+    function setUpdateRowBtn(text) {
+        try {
+            var row = document.querySelector('#settings-list .sitem[data-action="update"] .btn');
+            if (row && text) row.textContent = text;
+        } catch (e) {}
+    }
+
     window.__azUpdateEvent = function (state, value) {
         try {
             if (!window.UI || !UI.toast) return;
             if (state === 'progress') {
                 var pct = Math.max(0, Math.min(100, parseInt(value, 10) || 0));
+                setUpdateRowBtn(pct + '%…');
                 var bucket = Math.floor(pct / 20);
                 if (pct === 0) lastUpdBucket = -1;
                 if (bucket !== lastUpdBucket || pct === 100) {
                     lastUpdBucket = bucket;
                     UI.toast(T('update.downloading', { p: pct }));
                 }
+            } else if (state === 'progress_mb') {
+                var mb = String(value || '0');
+                setUpdateRowBtn(mb + ' MB…');
+                UI.toast(T('update.downloadingMb', { mb: mb }));
             } else if (state === 'installing') {
                 lastUpdBucket = -1;
+                setUpdateRowBtn('✓');
                 UI.toast(T('update.installing'));
             } else if (state === 'permission') {
                 lastUpdBucket = -1;
                 UI.toast(T('update.permission'));
             } else if (state === 'error') {
                 lastUpdBucket = -1;
-                UI.toast(T('update.failed'), true);
+                var newer = window.App && App.hasUpdate && App.hasUpdate();
+                setUpdateRowBtn(T(newer ? 'settings.updateBtn' : 'settings.checkBtn'));
+                var detail = value ? ' (' + value + ')' : '';
+                UI.toast(T('update.failed') + detail, true);
             }
         } catch (e) {}
     };
@@ -1144,9 +1583,12 @@
         var parts = [];
         parts.push('FFmpeg: ' + (j.ffmpeg ? ('✓ ' + (j.ffmpegVersion || '')) : '✗'));
         var dec = j.ffmpegDecoders || {};
-        var sw = [], i, names = ['ac3', 'eac3', 'mp3', 'dca', 'aac', 'truehd', 'flac'];
+        var sw = [], i, names = ['ac3', 'eac3', 'mp2', 'dca', 'aac', 'truehd', 'flac'];
         var shown = ['AC3', 'EAC3', 'MP2', 'DTS', 'AAC', 'TrueHD', 'FLAC'];
-        for (i = 0; i < names.length; i++) sw.push(shown[i] + (dec[names[i]] ? '✓' : '✗'));
+        for (i = 0; i < names.length; i++) {
+            var okSw = names[i] === 'mp2' ? !!(dec.mp2 || dec.mp3) : !!dec[names[i]];
+            sw.push(shown[i] + (okSw ? '✓' : '✗'));
+        }
         parts.push('звук sw: ' + sw.join(' '));
         var mc = j.mediaCodec || {};
         var hw = [], keys = [['audio/ac3', 'AC3'], ['audio/eac3', 'EAC3'], ['audio/mpeg-L2', 'MP2'], ['audio/vnd.dts', 'DTS'], ['audio/mp4a-latm', 'AAC']];
@@ -1251,6 +1693,26 @@
         if (!IS_TV) {
             try { document.body.classList.add('az-touch'); } catch (e0) {}
             buildSeekButtons();
+            (function buildSettingsBackBtn() {
+                var wrap = document.querySelector('#scr-settings .settings-wrap');
+                if (!wrap || document.getElementById('az-settings-back')) return;
+                var b = document.createElement('div');
+                b.id = 'az-settings-back';
+                b.className = 'az-settings-back';
+                b.textContent = pick(DIAG_TEXT).backBtn;
+                b.addEventListener('click', function (ev) {
+                    ev.stopPropagation();
+                    if (window.__azKey) window.__azKey(10009);
+                });
+                wrap.appendChild(b);
+                var sh = document.getElementById('settings-hint');
+                if (sh) {
+                    sh.style.cursor = 'pointer';
+                    sh.addEventListener('click', function () {
+                        if (window.__azKey) window.__azKey(10009);
+                    });
+                }
+            })();
             /* подсказка в панели плеера: как на телефоне перематывать и открыть архив */
             var HINT_LIVE = {
                 ru: 'свайп вправо или касание карточки канала — программа и архив',
@@ -1295,6 +1757,8 @@
                 paintAddress();
                 paintWheel();
                 paintDiag();
+                var sb = document.getElementById('az-settings-back');
+                if (sb) sb.textContent = pick(DIAG_TEXT).backBtn;
                 return r;
             };
         }

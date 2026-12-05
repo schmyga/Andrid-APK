@@ -164,3 +164,192 @@ body.az-touch #search-close,
 body.az-touch #epg-close {
     cursor: pointer;
 }
+
+/* ---------- кнопка «Назад» в шапке Настроек на телефоне ---------- */
+.settings-wrap { position: relative; }
+.az-settings-back { display: none; }
+body.az-touch .az-settings-back {
+    display: inline-flex;
+    align-items: center;
+    position: absolute;
+    right: 0;
+    top: 68px;
+    padding: 10px 26px;
+    border-radius: 10px;
+    border: 2px solid #5c5145;
+    background: rgba(45, 39, 33, .92);
+    color: #f5f1ea;
+    font-size: 22px;
+    font-weight: 600;
+    cursor: pointer;
+}
+body.az-touch .az-settings-back:active {
+    background: #4b4137;
+    border-color: #e8b54a;
+}
+
+/* ---------- окно выгрузки диагностического лога (Wi-Fi QR + путь + сводка) ---------- */
+#az-log-modal {
+    position: absolute;
+    left: 0; top: 0; width: 1920px; height: 1080px;
+    background: rgba(8, 8, 10, .92);
+    z-index: 98;
+    display: none;
+    align-items: center;
+    justify-content: center;
+}
+#az-log-modal.show { display: flex; }
+
+.az-log-panel {
+    width: 1580px;
+    height: 900px;
+    background: #181a1f;
+    border: 2px solid #454c59;
+    border-radius: 18px;
+    padding: 32px 38px;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 28px 80px rgba(0, 0, 0, .85);
+}
+.az-log-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    margin-bottom: 22px;
+}
+.az-log-title {
+    font-size: 34px;
+    font-weight: 700;
+    color: #f5f7fa;
+}
+.az-log-sub {
+    font-size: 20px;
+    color: #9aa4b2;
+    margin-top: 6px;
+}
+.az-log-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 32px;
+}
+.az-log-left {
+    width: 520px;
+    flex: 0 0 520px;
+    background: #111318;
+    border: 1px solid #2d333f;
+    border-radius: 14px;
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+}
+.az-log-qr {
+    width: 256px;
+    height: 256px;
+    background: #fff;
+    border-radius: 12px;
+    padding: 10px;
+    margin-bottom: 16px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .5);
+}
+.az-log-url {
+    font-size: 30px;
+    font-weight: 700;
+    color: #ffd166;
+    letter-spacing: .4px;
+    margin-bottom: 10px;
+    word-break: break-all;
+}
+.az-log-wifi-hint {
+    font-size: 18px;
+    line-height: 25px;
+    color: #c6cdd7;
+    margin-bottom: 18px;
+}
+.az-log-path-box {
+    width: 100%;
+    margin-top: auto;
+    text-align: left;
+    background: #181c24;
+    border: 1px solid #2f3644;
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+.az-log-path-label {
+    font-size: 16px;
+    color: #8f99a8;
+    margin-bottom: 4px;
+}
+.az-log-path-val {
+    font-size: 17px;
+    line-height: 23px;
+    color: #7ee787;
+    word-break: break-all;
+    font-family: monospace;
+}
+.az-log-right {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: #0f1116;
+    border: 1px solid #2d333f;
+    border-radius: 14px;
+    padding: 18px 22px;
+}
+.az-log-rhead {
+    font-size: 20px;
+    font-weight: 600;
+    color: #d6dce5;
+    margin-bottom: 12px;
+}
+.az-log-pre {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    font-family: monospace;
+    font-size: 16px;
+    line-height: 23px;
+    color: #c9d1d9;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.az-log-foot {
+    margin-top: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.az-log-fhint {
+    font-size: 19px;
+    color: #9aa4b2;
+}
+.az-log-btns {
+    display: flex;
+    gap: 18px;
+}
+.az-log-btn {
+    padding: 12px 32px;
+    border-radius: 10px;
+    border: 2px solid #4f5868;
+    background: #252a34;
+    color: #f5f7fa;
+    font-size: 22px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.az-log-btn.primary {
+    background: linear-gradient(180deg, #2ea043 0%, #238636 100%);
+    border-color: #4ae168;
+    color: #fff;
+}
+.az-log-btn.focused {
+    border-color: #ffd166;
+    box-shadow: 0 0 0 3px rgba(255, 209, 102, .38);
+    transform: scale(1.03);
+}
+

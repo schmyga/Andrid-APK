@@ -87,6 +87,14 @@ class AndroidBridge(
     }
 
     @JavascriptInterface
+    fun shareExportedLog(): Boolean = recorder.shareLastLog(activity)
+
+    @JavascriptInterface
+    fun stopLogServer() {
+        recorder.stopHttpServer()
+    }
+
+    @JavascriptInterface
     fun hasLastFreeze(): Boolean = recorder.hasLastFreeze()
 
     /* ---------------- плеер (эмуляция AVPlay, см. NativePlayer) ---------------- */

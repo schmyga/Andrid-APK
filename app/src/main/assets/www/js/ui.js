@@ -1102,9 +1102,8 @@ var UI = (function () {
             boxEpg.appendChild(line2);
             box.appendChild(boxEpg);
 
-            app().epgFor(it).then(function (list) {
-                if (token !== S.infoToken) return;
-                var nn = EPG.nowNext(list, Date.now());
+            function fillInfoEpg(list) {
+                var nn = EPG.nowNext(list || [], Date.now());
                 if (nn.now) {
                     line1.textContent = nn.now.title;
                     line2.textContent = nn.next ? U.fmtClock(nn.next.start) + ' · ' + nn.next.title : '';
@@ -1115,8 +1114,25 @@ var UI = (function () {
                     line1.textContent = T('epg.noData');
                     line2.textContent = '';
                 }
-                paintRowEpg(it.id, list);
-            }, function () {});
+                paintRowEpg(it.id, list || []);
+            }
+
+            if (S.infoEpgTimer) { clearTimeout(S.infoEpgTimer); S.infoEpgTimer = null; }
+            var cachedList = app().epgCached ? app().epgCached(it) : null;
+            if (cachedList) {
+                fillInfoEpg(cachedList);
+                return;
+            }
+            /* Дебаунсим одиночный запрос при быстром пролистывании списка:
+               пока курсор летит по 20–30 каналам, не отправляем 30 отдельных POST к epg.php */
+            S.infoEpgTimer = setTimeout(function () {
+                S.infoEpgTimer = null;
+                if (token !== S.infoToken) return;
+                app().epgFor(it).then(function (list) {
+                    if (token !== S.infoToken) return;
+                    fillInfoEpg(list);
+                }, function () {});
+            }, 220);
             return;
         }
 
@@ -1244,14 +1260,27 @@ var UI = (function () {
         if (S.tab !== 'live') return;
         var it = currentItem();
         if (!it) return;
-        app().epgFor(it).then(function (list) {
-            paintRowEpg(it.id, list);
-        }, function () {
-            paintRowEpg(it.id, []);
-        });
+        if (S.focusEpgTimer) { clearTimeout(S.focusEpgTimer); S.focusEpgTimer = null; }
+        var hit = app().epgCached ? app().epgCached(it) : null;
+        if (hit) {
+            paintRowEpg(it.id, hit);
+            return;
+        }
+        S.focusEpgTimer = setTimeout(function () {
+            S.focusEpgTimer = null;
+            var cur = currentItem();
+            if (!cur || String(cur.id) !== String(it.id) || S.tab !== 'live') return;
+            app().epgFor(it).then(function (list) {
+                paintRowEpg(it.id, list);
+            }, function () {
+                paintRowEpg(it.id, []);
+            });
+        }, 220);
     }
 
-    /* программа в строках всех видимых каналов, не дожидаясь выбора */
+    /* программа в строках всех видимых каналов, не дожидаясь выбора
+       (фоновые .m3u8-пробы для всего списка убраны: на плейлистах с лимитом
+       1 соединения на токен они вызывали антифрод-блокировку потоков провайдера) */
     function prefetchVisibleEpg() {
         if (S.tab !== 'live' || !S.view.length || !app().prefetchEpg) return;
         var rows = qsa('#items .row');
@@ -1263,47 +1292,6 @@ var UI = (function () {
         app().prefetchEpg(list, function (ch, epgList) {
             paintRowEpg(ch.id, epgList);
         });
-        probeVisibleCatchup();
-    }
-
-    /* Плейлист мог умолчать про архив — проверяем видимые каналы по
-       одному, не открывая их: точки появляются сами. В первые 25 секунд
-       после запуска или пока закрыт список поверх плеера не дергаем десятки
-       .m3u8-запросов, чтобы не нагружать сеть и процессор телевизора. */
-    var probeCatchupBusy = false;
-    var uiCreatedAt = Date.now();
-    function probeVisibleCatchup() {
-        if (S.tab !== 'live' || !S.view.length || !app().probeCatchup) return;
-        if (S.playerOpen && !S.browseOver) return;
-        if (probeCatchupBusy) return;
-        var waitStartup = Math.max(0, 25000 - (Date.now() - uiCreatedAt));
-        if (waitStartup > 0) {
-            setTimeout(probeVisibleCatchup, waitStartup + 200);
-            return;
-        }
-        var rows = qsa('#items .row');
-        var list = [];
-        for (var i = 0; i < rows.length && list.length < 18; i++) {
-            var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (it && !it.archiveProbed && !app().canCatchup(it)) list.push(it);
-        }
-        if (!list.length) return;
-        probeCatchupBusy = true;
-        var idx = 0;
-        function next() {
-            if (S.tab !== 'live' || (S.playerOpen && !S.browseOver) || idx >= list.length) {
-                probeCatchupBusy = false;
-                return;
-            }
-            var ch = list[idx++];
-            app().probeCatchup(ch).then(function (ok) {
-                if (ok) repaintArcDots();
-                setTimeout(next, 1400);
-            }, function () {
-                setTimeout(next, 1400);
-            });
-        }
-        next();
     }
 
     var prefetchEpgSoon = U.debounce(prefetchVisibleEpg, 350);
@@ -3305,7 +3293,7 @@ var UI = (function () {
             { k: T('settings.refresh'), v: '', btn: T('settings.refreshBtn'), action: 'refresh' },
             {
                 k: T('settings.updateCheck'), v: build, action: 'update', upd: newer,
-                btn: newer ? T('settings.updateBtn') : ''
+                btn: newer ? T('settings.updateBtn') : T('settings.checkBtn')
             }
         ];
         if (window.AZDiag && window.AZDiag.exportLogs) {
@@ -3344,6 +3332,7 @@ var UI = (function () {
             row.appendChild(v);
             row.style.animationDelay = (i * 45) + 'ms';
             row.setAttribute('data-i', String(i));
+            if (items[i].action) row.setAttribute('data-action', items[i].action);
             (function (idx) {
                 row.addEventListener('click', function () {
                     S.settingsIdx = idx;
@@ -3354,6 +3343,13 @@ var UI = (function () {
             box.appendChild(row);
             S.settingsRows.push(row);
         }
+    }
+
+    function refreshSettings() {
+        if (S.screen !== 'settings') return;
+        var prev = S.settingsIdx;
+        renderSettings();
+        focusSettings(prev);
     }
 
     function focusSettings(i) {
@@ -3598,6 +3594,7 @@ var UI = (function () {
         loading: loading,
         loadingStop: loadingStop,
         openSettings: openSettings,
+        refreshSettings: refreshSettings,
         paintActivation: paintActivation,
         setProfileName: setProfileName,
         catalogUpdate: catalogUpdate,

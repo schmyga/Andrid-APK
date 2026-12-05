@@ -21,7 +21,7 @@ let mockHasFreeze = true;
 let prepareCount = 0;
 const mock = {
   isTv: () => false,   // телефон: слой касаний (ползунок, кнопки ±30, подсказки)
-  appVersion: () => '1.5.33',
+  appVersion: () => '1.5.34',
   platform: () => 'android',
   androidVersion: () => 30,
   deviceModel: () => 'Test Box',
@@ -60,6 +60,8 @@ const mock = {
   diagLog: (tag, msg) => diagLogs.push([tag, msg]),
   diagHeartbeat: (snap) => heartbeats.push(snap),
   exportDiagnostics: (portal) => calls.push(['exportDiagnostics', portal]),
+  shareExportedLog: () => { calls.push(['shareExportedLog']); return true; },
+  stopLogServer: () => calls.push(['stopLogServer']),
   hasLastFreeze: () => mockHasFreeze,
   exit: () => calls.push(['exit']),
   openUrl: (url) => calls.push(['openUrl', url]),
@@ -137,7 +139,7 @@ function check(name, cond, extra) {
   check('webapis.avplay заменён мостом', !!(W.webapis && W.webapis.avplay && W.webapis.avplay.open));
   check('tizen.application есть (exit/openUrl)', !!(W.tizen && W.tizen.application && W.tizen.application.getCurrentApplication));
   check('ANDROZON.platform = android', W.ANDROZON && W.ANDROZON.platform === 'android');
-  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.33', W.ANDROZON && W.ANDROZON.version);
+  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.34', W.ANDROZON && W.ANDROZON.version);
 
   // --- адрес устройства ---
   const S = W.UI.state;
@@ -667,13 +669,55 @@ function check(name, cond, extra) {
     if (updRow) updRow.click();
     const afterUpdClick = calls.slice(markUpdClick);
     check('клик по «Обновить приложение» в Настройках вызывает installUpdate ровно 1 раз (без reloadApp)', afterUpdClick.length === 1 && afterUpdClick[0][0] === 'installUpdate', JSON.stringify(afterUpdClick));
+    W.__azUpdateEvent('progress', 62);
+    const updBtnEl = document.querySelector('#settings-list .sitem[data-action="update"] .btn');
+    check('кнопка в строке обновления живьём показывает процент скачивания', !!updBtnEl && updBtnEl.textContent === '62%…', updBtnEl && updBtnEl.textContent);
+    W.__azUpdateEvent('progress_mb', '11.4');
+    check('при неизвестном Content-Length кнопка показывает скачанные мегабайты', !!updBtnEl && updBtnEl.textContent === '11.4 MB…', updBtnEl && updBtnEl.textContent);
+
+    // проверим резервный URL скачивания, если портал вернул пустой/относительный url
+    await sleep(10);
+    W.U.request = () => Promise.resolve({ ok: true, platform: 'android', version: '1.5.99', url: '' });
+    await W.App.checkUpdate(true);
+    const markFallbackUpd = calls.length;
+    W.App.openUpdate();
+    const fallbackCalls = calls.slice(markFallbackUpd);
+    check('при пустом url openUpdate качает https://iptv.androzon.de/apk/?download=1', fallbackCalls.some((c) => c[0] === 'installUpdate' && c[1] === 'https://iptv.androzon.de/apk/?download=1'), JSON.stringify(fallbackCalls));
 
     const markDiagClick = calls.length;
     if (diagRow) diagRow.click();
     const afterDiagClick = calls.slice(markDiagClick);
     check('клик по «Журнал диагностики» вызывает exportDiagnostics(portal) ровно 1 раз', afterDiagClick.length === 1 && afterDiagClick[0][0] === 'exportDiagnostics' && afterDiagClick[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterDiagClick));
-    W.__azDiagEvent('ok', 'Download/AndrozonTV-log-test.txt · сервер #abc123');
-    check('завершение выгрузки лога показывает уведомление с путём', /AndrozonTV-log-test\.txt/.test(document.getElementById('toast').textContent), document.getElementById('toast').textContent);
+
+    W.__azDiagEvent('ok_json', JSON.stringify({
+      fileName: 'AndrozonTV-log-test.txt',
+      fullPath: '/storage/emulated/0/Download/AndrozonTV-log-test.txt',
+      lanUrl: 'http://192.168.178.42:8899',
+      dlUrl: 'http://192.168.178.42:8899/dl',
+      serverId: 'abc123',
+      sizeKb: 126,
+      isTv: false,
+      highlights: '20:42:01 [PLAYER] error test\n20:43:37 [XHR] TIMEOUT'
+    }));
+    const logModal = document.getElementById('az-log-modal');
+    const qrImg = logModal && logModal.querySelector('.az-log-qr');
+    check('после сохранения лога открывается окно #az-log-modal с офлайн QR-кодом и адресом Wi-Fi',
+      !!logModal && logModal.classList.contains('show') &&
+      !!qrImg && /^data:image\/svg\+xml;utf8,/.test(qrImg.getAttribute('src') || '') &&
+      logModal.textContent.indexOf('http://192.168.178.42:8899') >= 0 &&
+      logModal.textContent.indexOf('/storage/emulated/0/Download/AndrozonTV-log-test.txt') >= 0,
+      logModal && logModal.className);
+    const shareModalBtn = logModal && logModal.querySelector('.az-log-btn.primary');
+    const markShare = calls.length;
+    if (shareModalBtn) shareModalBtn.click();
+    check('кнопка «Поделиться файлом» в окне лога вызывает shareExportedLog()', calls.slice(markShare).some((c) => c[0] === 'shareExportedLog'));
+    const markCloseLog = calls.length;
+    W.__azKey(10009);
+    check('клавиша BACK закрывает окно лога и останавливает временный HTTP-сервер',
+      !logModal.classList.contains('show') && calls.slice(markCloseLog).some((c) => c[0] === 'stopLogServer'));
+
+    const settingsBackBtn = document.getElementById('az-settings-back');
+    check('на телефоне в Настройках есть кнопка «← Назад»', !!settingsBackBtn);
 
     // проверим маскирование паролей в XHR-самописце
     const testXhr = new W.XMLHttpRequest();
