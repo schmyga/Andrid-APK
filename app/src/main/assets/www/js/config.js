@@ -1,7 +1,7 @@
 /* Настройки сборки AndrozonTV. Портал и контакты можно поменять здесь и пересобрать .wgt. */
 window.ANDROZON = {
     name: 'AndrozonTV',
-    version: '1.5.32',
+    version: '1.5.33',
     portal: 'https://iptv.androzon.de',
     support: {
         phone: '+20 128 097 9232',

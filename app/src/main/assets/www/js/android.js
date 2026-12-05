@@ -49,6 +49,218 @@
         } catch (e) {}
     });
 
+    /* ================= бортовой самописец (FlightRecorder JS) ================= */
+
+    function dlog(tag, msg) {
+        try {
+            if (B && B.diagLog) B.diagLog(String(tag || 'JS'), String(msg == null ? '' : msg));
+        } catch (e) {}
+    }
+
+    function maskUrl(u) {
+        if (!u) return '';
+        return String(u)
+            .replace(/([?&](?:password|pass|pwd|token)=)[^&#\s]*/gi, '$1***')
+            .replace(/(https?:\/\/[^\/:@\s]+:)[^@\/\s]+@/gi, '$1***@');
+    }
+
+    var DIAG_TEXT = {
+        ru: {
+            exporting: 'Сохранение лога диагностики…',
+            ok: 'Лог сохранён: {where}',
+            err: 'Не удалось сохранить лог',
+            hasFreeze: 'Зафиксирован дамп прошлого сбоя/зависания'
+        },
+        de: {
+            exporting: 'Diagnoseprotokoll wird gespeichert…',
+            ok: 'Protokoll gespeichert: {where}',
+            err: 'Protokoll konnte nicht gespeichert werden',
+            hasFreeze: 'Absturz-/Hänger-Dump vorhanden'
+        },
+        en: {
+            exporting: 'Saving diagnostic log…',
+            ok: 'Log saved: {where}',
+            err: 'Could not save diagnostic log',
+            hasFreeze: 'Previous freeze/crash dump captured'
+        }
+    };
+
+    window.AZDiag = {
+        log: dlog,
+        exportLogs: function () {
+            try {
+                var portal = (window.ANDROZON && (window.ANDROZON.portal || window.ANDROZON.portalUrl)) || '';
+                if (B && B.exportDiagnostics) B.exportDiagnostics(String(portal));
+            } catch (e) {
+                dlog('JS-ERR', 'exportLogs failed: ' + (e && e.message ? e.message : e));
+            }
+        },
+        hasLastFreeze: function () {
+            try { return !!(B && B.hasLastFreeze && B.hasLastFreeze()); } catch (e) { return false; }
+        }
+    };
+
+    window.__azDiagEvent = function (state, value) {
+        try {
+            var dt = pick(DIAG_TEXT);
+            if (!window.UI || !window.UI.toast) return;
+            if (state === 'progress') {
+                window.UI.toast(dt.exporting);
+            } else if (state === 'ok') {
+                window.UI.toast(dt.ok.replace('{where}', String(value || 'Download')));
+            } else if (state === 'error') {
+                window.UI.toast(dt.err + (value ? ' (' + value + ')' : ''));
+            }
+        } catch (e) {}
+    };
+
+    /* Глобальные ошибки JS и необработанные промисы */
+    window.addEventListener('error', function (ev) {
+        try {
+            var stack = ev && ev.error && ev.error.stack ? (' | ' + String(ev.error.stack).replace(/\s+/g, ' ').substring(0, 500)) : '';
+            dlog('JS-ERR', (ev.message || 'error') + ' @ ' + (ev.filename || '?') + ':' + (ev.lineno || 0) + ':' + (ev.colno || 0) + stack);
+        } catch (e) {}
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+        try {
+            var r = ev ? ev.reason : '';
+            var msg = (r && r.stack) ? String(r.stack).replace(/\s+/g, ' ').substring(0, 500) : String(r);
+            dlog('JS-REJ', msg);
+        } catch (e) {}
+    });
+
+    /* Перехват всех сетевых запросов XMLHttpRequest: видно зависшие и долгие ответы */
+    var xhrSeq = 0;
+    var inFlightXhrs = [];
+    (function patchXhr() {
+        var XHR = window.XMLHttpRequest;
+        if (!XHR || !XHR.prototype || !XHR.prototype.open || !XHR.prototype.send || XHR.prototype.__azPatched) return;
+        XHR.prototype.__azPatched = true;
+        var origOpen = XHR.prototype.open;
+        var origSend = XHR.prototype.send;
+
+        function removeInFlight(id) {
+            for (var i = inFlightXhrs.length - 1; i >= 0; i--) {
+                if (inFlightXhrs[i].id === id) inFlightXhrs.splice(i, 1);
+            }
+        }
+
+        XHR.prototype.open = function (method, url) {
+            this.__azId = ++xhrSeq;
+            this.__azMethod = String(method || 'GET').toUpperCase();
+            this.__azUrl = maskUrl(url);
+            return origOpen.apply(this, arguments);
+        };
+
+        XHR.prototype.send = function (body) {
+            var self = this;
+            var id = self.__azId || (++xhrSeq);
+            var method = self.__azMethod || 'GET';
+            var url = self.__azUrl || '';
+            var t0 = Date.now();
+            var finished = false;
+            var bodyLen = body ? (typeof body === 'string' ? body.length : (body.byteLength || 0)) : 0;
+            inFlightXhrs.push({ id: id, m: method, u: url.substring(0, 120), t0: t0 });
+            dlog('XHR', '#' + id + ' -> ' + method + ' ' + url + (bodyLen ? ' (body=' + bodyLen + 'B)' : ''));
+
+            function done(kind) {
+                if (finished) return;
+                finished = true;
+                removeInFlight(id);
+                var dur = Date.now() - t0;
+                var st = 0;
+                var sz = 0;
+                try { st = self.status || 0; } catch (e0) {}
+                try {
+                    if (!self.responseType || self.responseType === 'text') {
+                        sz = self.responseText ? self.responseText.length : 0;
+                    } else if (self.response && self.response.byteLength != null) {
+                        sz = self.response.byteLength;
+                    }
+                } catch (e1) {}
+                dlog('XHR', '#' + id + ' <- ' + kind + ' status=' + st + ' dur=' + dur + 'ms size=' + sz + ' url=' + url);
+            }
+
+            if (typeof self.addEventListener === 'function') {
+                self.addEventListener('load', function () { done('OK'); });
+                self.addEventListener('error', function () { done('ERR'); });
+                self.addEventListener('timeout', function () { done('TIMEOUT'); });
+                self.addEventListener('abort', function () { done('ABORT'); });
+            }
+            return origSend.apply(this, arguments);
+        };
+    })();
+
+    function currentUiSnapshot() {
+        var snap = { screen: '', overlay: '', tab: '', ch: '', pState: '', pLive: false, xhr: [], dom: 0 };
+        try {
+            var st = window.UI && window.UI.state;
+            if (st) {
+                snap.screen = st.screen || '';
+                snap.overlay = st.overlay || '';
+                snap.tab = st.homeTab || '';
+                if (st.currentChannel) {
+                    snap.ch = (st.currentChannel.num || '') + ':' + String(st.currentChannel.name || '').substring(0, 40);
+                }
+            }
+            var P = window.Player;
+            if (P) {
+                var act = typeof P.isActive === 'function' ? P.isActive() : false;
+                var pau = typeof P.isPaused === 'function' ? P.isPaused() : false;
+                snap.pState = !act ? 'idle' : (pau ? 'paused' : 'playing');
+                snap.pLive = typeof P.isLive === 'function' ? !!P.isLive() : !!P.isLive;
+            }
+            var now = Date.now();
+            for (var i = 0; i < inFlightXhrs.length && i < 5; i++) {
+                var x = inFlightXhrs[i];
+                snap.xhr.push('#' + x.id + ' ' + x.m + ' ' + (now - x.t0) + 'ms ' + x.u);
+            }
+            if (document && document.getElementsByTagName) {
+                snap.dom = document.getElementsByTagName('*').length;
+            }
+        } catch (e) {}
+        return snap;
+    }
+
+    /* Детектор подвисаний цикла событий JS (>400 мс блокировки потока) + пульс для сторожа */
+    (function startJsMonitors() {
+        var lastTick = Date.now();
+        var lastHb = 0;
+        setInterval(function () {
+            var now = Date.now();
+            var delta = now - lastTick;
+            lastTick = now;
+            if (delta > 900 && !document.hidden) {
+                var snap = currentUiSnapshot();
+                dlog('JS-LAG', 'event-loop blocked for ' + (delta - 500) + 'ms screen=' + snap.screen + ' ov=' + snap.overlay + ' ch=' + snap.ch + ' dom=' + snap.dom);
+            }
+            if (now - lastHb >= 1500) {
+                lastHb = now;
+                try {
+                    if (B && B.diagHeartbeat) B.diagHeartbeat(JSON.stringify(currentUiSnapshot()));
+                } catch (e) {}
+            }
+        }, 500);
+    })();
+
+    /* Запись клавиш и кликов на уровне DOM */
+    document.addEventListener('keydown', function (ev) {
+        try {
+            var st = (window.UI && window.UI.state) || {};
+            dlog('DOM-KEY', 'keyCode=' + ev.keyCode + ' key=' + (ev.key || '') + ' screen=' + (st.screen || '') + ' ov=' + (st.overlay || ''));
+        } catch (e) {}
+    }, true);
+
+    document.addEventListener('click', function (ev) {
+        try {
+            var el = ev.target;
+            if (!el) return;
+            var desc = (el.tagName || '') + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
+            var txt = String(el.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 40);
+            dlog('DOM-CLICK', desc + (txt ? ' "' + txt + '"' : ''));
+        } catch (e) {}
+    }, true);
+
     /* ================= плеер: webapis.avplay поверх NativePlayer ================= */
 
     var av = {
@@ -541,10 +753,10 @@
         row.insertBefore(box, row.firstChild.nextSibling);
     }
 
-    /* вертикальные списки ui.js: массив узлов + индекс фокуса */
+    /* вертикальные списки ui.js без собственных click-обработчиков (у settingsRows
+       есть свой click в ui.js — повторно шлёпать Enter нельзя, иначе действие сработает дважды) */
     var LIST_PAIRS = [
-        ['epgFocusables', 'epgIdx'], ['detailRows', 'detailIdx'],
-        ['settingsRows', 'settingsIdx']
+        ['epgFocusables', 'epgIdx'], ['detailRows', 'detailIdx']
     ];
 
     function uiState() { return window.UI ? window.UI.state : null; }
@@ -579,6 +791,13 @@
     function pressKeys(keys) {
         for (var i = 0; i < keys.length; i++) fireKey(keys[i]);
     }
+
+    document.addEventListener('click', function (e) {
+        if (Date.now() - lastSwipeAt < SWIPE_CLICK_MS) {
+            e.stopPropagation();
+            e.preventDefault();
+        }
+    }, true);
 
     document.addEventListener('click', function (e) {
         if (wheelOpen) return;
@@ -958,6 +1177,9 @@
             parts.push('дорожки: ' + tl.join(' · '));
         }
         if (j.lastError) parts.push('ошибка: ' + String(j.lastError).substring(0, 80));
+        if (window.AZDiag && window.AZDiag.hasLastFreeze()) {
+            parts.push('⚠ ' + pick(DIAG_TEXT).hasFreeze);
+        }
         d.textContent = parts.join('    ·    ');
     }
 
@@ -966,9 +1188,65 @@
         var UI = window.UI;
         if (!UI || UI.__azHooked) return;
         UI.__azHooked = true;
+        dlog('UI', 'hookUi attached (isTv=' + IS_TV + ')');
 
         var st = UI.state || {};
         ADDR = { mac: st.macKind === 'mac' ? (st.mac || '') : '', kind: st.macKind || 'mac', id: st.deviceId || (st.macKind === 'id' ? st.mac : '') || '' };
+
+        /* Логирование переходов экранов, оверлеев, тостов и запусков каналов */
+        if (UI.showScreen) {
+            var origShowScreen = UI.showScreen;
+            UI.showScreen = function (id) {
+                dlog('UI', 'showScreen -> ' + id);
+                return origShowScreen.apply(UI, arguments);
+            };
+        }
+        if (UI.toast) {
+            var origToast = UI.toast;
+            UI.toast = function (msg) {
+                dlog('TOAST', String(msg || ''));
+                return origToast.apply(UI, arguments);
+            };
+        }
+        if (UI.openSettings) {
+            var origOpenSettings = UI.openSettings;
+            UI.openSettings = function () {
+                dlog('UI', 'openSettings');
+                return origOpenSettings.apply(UI, arguments);
+            };
+        }
+        if (UI.openVodDetail) {
+            var origVodDetail = UI.openVodDetail;
+            UI.openVodDetail = function (item) {
+                dlog('UI', 'openVodDetail ' + (item && (item.name || item.title || item.id) || ''));
+                return origVodDetail.apply(UI, arguments);
+            };
+        }
+        if (UI.openSearch) {
+            var origOpenSearch = UI.openSearch;
+            UI.openSearch = function () {
+                dlog('UI', 'openSearch');
+                return origOpenSearch.apply(UI, arguments);
+            };
+        }
+        if (window.Player && !window.Player.__azDiagHooked) {
+            window.Player.__azDiagHooked = true;
+            var P = window.Player;
+            if (P.play) {
+                var origPlay = P.play;
+                P.play = function (url, opts) {
+                    dlog('JS-PLAY', 'Player.play live=' + !!(opts && opts.live) + ' startMs=' + ((opts && opts.startMs) || 0) + ' url=' + maskUrl(url));
+                    return origPlay.apply(P, arguments);
+                };
+            }
+            if (P.stop) {
+                var origPStop = P.stop;
+                P.stop = function () {
+                    dlog('JS-PLAY', 'Player.stop()');
+                    return origPStop.apply(P, arguments);
+                };
+            }
+        }
 
         if (!IS_TV) {
             try { document.body.classList.add('az-touch'); } catch (e0) {}

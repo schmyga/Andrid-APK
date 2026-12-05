@@ -22,6 +22,8 @@ class AndroidBridge(
     private val player: NativePlayer,
     private val device: DeviceAddress,
     private val updater: ApkUpdater,
+    private val recorder: FlightRecorder,
+    private val onDiagEvent: (status: String, message: String) -> Unit,
     private val onReloadApp: () -> Unit
 ) {
     private val isTv: Boolean = detectTv(activity)
@@ -61,8 +63,31 @@ class AndroidBridge(
     @JavascriptInterface
     fun refreshAddress(): String {
         val a = device.refresh()
+        recorder.log("NET", "refreshAddress mac=${a.mac} src=${a.macSource} id=${a.id}")
         return a.mac
     }
+
+    /* ---------------- диагностика (FlightRecorder) ---------------- */
+
+    @JavascriptInterface
+    fun diagLog(tag: String, message: String) {
+        recorder.log(tag, message)
+    }
+
+    @JavascriptInterface
+    fun diagHeartbeat(snapshot: String) {
+        recorder.onJsHeartbeat(snapshot)
+    }
+
+    @JavascriptInterface
+    fun exportDiagnostics(portalUrl: String) {
+        val cur = device.current
+        val devKey = cur.mac.ifBlank { "ID-${cur.id}" }
+        recorder.export(activity, portalUrl, devKey, isTv, onDiagEvent)
+    }
+
+    @JavascriptInterface
+    fun hasLastFreeze(): Boolean = recorder.hasLastFreeze()
 
     /* ---------------- плеер (эмуляция AVPlay, см. NativePlayer) ---------------- */
 
@@ -158,24 +183,28 @@ class AndroidBridge(
     /** Полная перезагрузка веб-слоя после смены плейлиста/профиля на портале. */
     @JavascriptInterface
     fun reloadApp() {
+        recorder.log("SYS", "reloadApp()")
         onReloadApp()
     }
 
     /** Скачать и установить обновление APK поверх приложения без потери настроек. */
     @JavascriptInterface
     fun installUpdate(url: String) {
+        recorder.log("UPDATE", "installUpdate url=$url")
         updater.start(url)
     }
 
     /** Выход из приложения (BACK → «Да» в диалоге выхода). */
     @JavascriptInterface
     fun exit() {
+        recorder.log("SYS", "exit()")
         activity.runOnUiThread { activity.finishAndRemoveTask() }
     }
 
     /** Открыть адрес снаружи: страница обновления, Play Store, RuStore, сайт поддержки. */
     @JavascriptInterface
     fun openUrl(url: String) {
+        recorder.log("SYS", "openUrl url=$url")
         activity.runOnUiThread {
             try {
                 activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -15,10 +15,13 @@ vc.on('jsdomError', (e) => log.push('jsdomError: ' + (e && e.message)));
 vc.on('error', (...a) => log.push('console.error: ' + a.join(' ')));
 vc.on('warn', (...a) => log.push('console.warn: ' + a.join(' ')));
 
+const diagLogs = [];
+const heartbeats = [];
+let mockHasFreeze = true;
 let prepareCount = 0;
 const mock = {
   isTv: () => false,   // телефон: слой касаний (ползунок, кнопки ±30, подсказки)
-  appVersion: () => '1.5.32',
+  appVersion: () => '1.5.33',
   platform: () => 'android',
   androidVersion: () => 30,
   deviceModel: () => 'Test Box',
@@ -54,6 +57,10 @@ const mock = {
   keepScreenOn: (on) => calls.push(['keepScreenOn', on]),
   reloadApp: () => calls.push(['reloadApp']),
   installUpdate: (url) => calls.push(['installUpdate', url]),
+  diagLog: (tag, msg) => diagLogs.push([tag, msg]),
+  diagHeartbeat: (snap) => heartbeats.push(snap),
+  exportDiagnostics: (portal) => calls.push(['exportDiagnostics', portal]),
+  hasLastFreeze: () => mockHasFreeze,
   exit: () => calls.push(['exit']),
   openUrl: (url) => calls.push(['openUrl', url]),
   toast: (t) => calls.push(['toast', t])
@@ -81,10 +88,29 @@ const dom = new JSDOM(html, {
       });
     } catch (e) { /* настоящий localStorage уже есть */ }
     // сетевых запросов к порталу из теста нет — XHR падает, это ожидаемо
-    window.XMLHttpRequest = function () {
-      const xhr = { open() {}, setRequestHeader() {}, send() { setTimeout(() => { xhr.readyState = 4; xhr.status = 0; if (xhr.onerror) xhr.onerror(); }, 1); }, abort() {} };
-      return xhr;
+    function FakeXHR() {
+      this._listeners = {};
+      this.readyState = 0;
+      this.status = 0;
+      this.responseText = '';
+    }
+    FakeXHR.prototype.open = function () {};
+    FakeXHR.prototype.setRequestHeader = function () {};
+    FakeXHR.prototype.addEventListener = function (ev, fn) {
+      (this._listeners[ev] = this._listeners[ev] || []).push(fn);
     };
+    FakeXHR.prototype.send = function () {
+      const self = this;
+      setTimeout(() => {
+        self.readyState = 4;
+        self.status = 0;
+        const ls = self._listeners.error || [];
+        ls.forEach((fn) => { try { fn(); } catch (_) {} });
+        if (self.onerror) self.onerror();
+      }, 1);
+    };
+    FakeXHR.prototype.abort = function () {};
+    window.XMLHttpRequest = FakeXHR;
   }
 });
 
@@ -111,7 +137,7 @@ function check(name, cond, extra) {
   check('webapis.avplay заменён мостом', !!(W.webapis && W.webapis.avplay && W.webapis.avplay.open));
   check('tizen.application есть (exit/openUrl)', !!(W.tizen && W.tizen.application && W.tizen.application.getCurrentApplication));
   check('ANDROZON.platform = android', W.ANDROZON && W.ANDROZON.platform === 'android');
-  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.32', W.ANDROZON && W.ANDROZON.version);
+  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.33', W.ANDROZON && W.ANDROZON.version);
 
   // --- адрес устройства ---
   const S = W.UI.state;
@@ -630,6 +656,39 @@ function check(name, cond, extra) {
     const mark3 = calls.length;
     W.App.restart();
     check('смена плейлиста вызывает чистую перезагрузку AndrozonNative.reloadApp()', calls.slice(mark3).some((c) => c[0] === 'reloadApp'));
+
+    // --- проверка кнопок «Обновить приложение» и «Журнал диагностики» в Настройках ---
+    W.UI.openSettings();
+    const sRows = Array.from(document.querySelectorAll('#settings-list .sitem'));
+    const updRow = sRows.find((r) => /Обновить приложение|App aktualisieren|Update app/.test(r.textContent));
+    const diagRow = sRows.find((r) => /Журнал диагностики|Diagnoseprotokoll|Diagnostic log/.test(r.textContent));
+    check('в Настройках есть пункт «Журнал диагностики» с пометкой дампа сбоя', !!diagRow && /дамп|Dump|dump/i.test(diagRow.textContent), diagRow && diagRow.textContent);
+    const markUpdClick = calls.length;
+    if (updRow) updRow.click();
+    const afterUpdClick = calls.slice(markUpdClick);
+    check('клик по «Обновить приложение» в Настройках вызывает installUpdate ровно 1 раз (без reloadApp)', afterUpdClick.length === 1 && afterUpdClick[0][0] === 'installUpdate', JSON.stringify(afterUpdClick));
+
+    const markDiagClick = calls.length;
+    if (diagRow) diagRow.click();
+    const afterDiagClick = calls.slice(markDiagClick);
+    check('клик по «Журнал диагностики» вызывает exportDiagnostics(portal) ровно 1 раз', afterDiagClick.length === 1 && afterDiagClick[0][0] === 'exportDiagnostics' && afterDiagClick[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterDiagClick));
+    W.__azDiagEvent('ok', 'Download/AndrozonTV-log-test.txt · сервер #abc123');
+    check('завершение выгрузки лога показывает уведомление с путём', /AndrozonTV-log-test\.txt/.test(document.getElementById('toast').textContent), document.getElementById('toast').textContent);
+
+    // проверим маскирование паролей в XHR-самописце
+    const testXhr = new W.XMLHttpRequest();
+    testXhr.open('GET', 'http://prov.test:8080/player_api.php?username=vasya&password=secret999&action=get_live_streams');
+    testXhr.send();
+    await sleep(15);
+    const xhrLogs = diagLogs.filter((d) => d[0] === 'XHR' && d[1].indexOf('prov.test') >= 0);
+    check('самописец перехватывает XHR и маскирует пароли (password=***)', xhrLogs.length >= 2 && xhrLogs.every((d) => d[1].indexOf('secret999') < 0 && d[1].indexOf('password=***') >= 0), JSON.stringify(xhrLogs));
+    check('самописец записал события UI, JS-PLAY, DOM-KEY и DOM-CLICK',
+      diagLogs.some((d) => d[0] === 'UI') &&
+      diagLogs.some((d) => d[0] === 'JS-PLAY') &&
+      diagLogs.some((d) => d[0] === 'DOM-KEY') &&
+      diagLogs.some((d) => d[0] === 'DOM-CLICK'),
+      'total diagLogs=' + diagLogs.length);
+
     W.U.request = origReq;
   }
 

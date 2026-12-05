@@ -3295,7 +3295,7 @@ var UI = (function () {
         var build = T('settings.build', { v: window.ANDROZON.version });
         if (newer && latest) build += '  →  ' + latest;
         var st = actStatus();
-        return [
+        var list = [
             { k: T('settings.language'), v: window.I18N.name(), action: 'lang' },
             {
                 k: S.macKind === 'mac' ? T('settings.mac') : 'ID',
@@ -3306,13 +3306,24 @@ var UI = (function () {
             {
                 k: T('settings.updateCheck'), v: build, action: 'update', upd: newer,
                 btn: newer ? T('settings.updateBtn') : ''
-            },
-            {
-                k: T('wait.actTitle'),
-                v: st.activated ? T('wait.actOk') : st.until,
-                act: true
             }
         ];
+        if (window.AZDiag && window.AZDiag.exportLogs) {
+            var crash = window.AZDiag.hasLastFreeze && window.AZDiag.hasLastFreeze();
+            list.push({
+                k: T('settings.diagLog'),
+                v: crash ? T('settings.diagCrash') : T('settings.diagHint'),
+                btn: T('settings.diagBtn'),
+                upd: crash,
+                action: 'diag'
+            });
+        }
+        list.push({
+            k: T('wait.actTitle'),
+            v: st.activated ? T('wait.actOk') : st.until,
+            act: true
+        });
+        return list;
     }
 
     function renderSettings() {
@@ -3361,7 +3372,21 @@ var UI = (function () {
         var item = items[S.settingsIdx];
         var act = item && item.action;
         if (act === 'lang') { app().setLang(window.I18N.cycle(1)); return; }
-        if (act === 'refresh' || act === 'update') { app().restart(); return; }
+        if (act === 'refresh') { app().restart(); return; }
+        if (act === 'update') {
+            if (app().hasUpdate && app().hasUpdate() && app().openUpdate) {
+                app().openUpdate();
+            } else if (app().checkUpdate) {
+                app().checkUpdate(true);
+            } else {
+                app().restart();
+            }
+            return;
+        }
+        if (act === 'diag') {
+            if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+            return;
+        }
     }
 
     function settingsKey(code) {

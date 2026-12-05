@@ -36,11 +36,14 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import android.os.Build
@@ -78,6 +81,7 @@ private object AudioPolicy {
 class NativePlayer(
     context: Context,
     private val playerView: PlayerView,
+    private val recorder: FlightRecorder? = null,
     private val emit: (name: String, value: String?) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -193,6 +197,16 @@ class NativePlayer(
             initializationDurationMs: Long
         ) {
             audioDecoderName = decoderName
+            recorder?.log("PLAYER", "audioDecoder=$decoderName init=${initializationDurationMs}ms")
+        }
+
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long
+        ) {
+            recorder?.log("PLAYER", "videoDecoder=$decoderName init=${initializationDurationMs}ms")
         }
 
         override fun onAudioEnabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
@@ -204,6 +218,32 @@ class NativePlayer(
            что звук есть (декодер может «работать» и молчать). */
         override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
             audioAdvancing = true
+            recorder?.log("PLAYER", "audioAdvancing=true")
+        }
+
+        override fun onDroppedVideoFrames(
+            eventTime: AnalyticsListener.EventTime,
+            droppedFrames: Int,
+            elapsedMs: Long
+        ) {
+            if (droppedFrames > 0) {
+                recorder?.log("PLAYER", "droppedFrames=$droppedFrames in ${elapsedMs}ms")
+            }
+        }
+
+        override fun onLoadError(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+            error: IOException,
+            wasCanceled: Boolean
+        ) {
+            recorder?.log(
+                "HLS-NET",
+                "loadError dataType=${mediaLoadData.dataType} canceled=$wasCanceled " +
+                    "dur=${loadEventInfo.loadDurationMs}ms bytes=${loadEventInfo.bytesLoaded} " +
+                    "uri=${loadEventInfo.uri} err=${error.javaClass.simpleName}: ${error.message}"
+            )
         }
     }
 
@@ -215,9 +255,17 @@ class NativePlayer(
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
-                Player.STATE_BUFFERING -> emit("bufferingstart", null)
+                Player.STATE_IDLE -> recorder?.log("PLAYER", "state=IDLE")
+                Player.STATE_BUFFERING -> {
+                    recorder?.log("PLAYER", "state=BUFFERING pos=${player.currentPosition}ms")
+                    emit("bufferingstart", null)
+                }
                 Player.STATE_READY -> {
                     snapshotAll()
+                    recorder?.log(
+                        "PLAYER",
+                        "state=READY first=${!prepared} pos=${player.currentPosition}ms dur=${player.duration}ms audio=$audioInfoJson"
+                    )
                     if (!prepared) {
                         prepared = true
                         emit("prepared", null)
@@ -225,18 +273,27 @@ class NativePlayer(
                     }
                     emit("bufferingcomplete", null)
                 }
-                Player.STATE_ENDED -> emit("completed", null)
+                Player.STATE_ENDED -> {
+                    recorder?.log("PLAYER", "state=ENDED pos=${player.currentPosition}ms")
+                    emit("completed", null)
+                }
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
             Log.w(TAG, "player error ${error.errorCodeName}: ${error.message}")
+            recorder?.log(
+                "PLAYER-ERR",
+                "code=${error.errorCodeName} msg=${error.message} " +
+                    "cause=${error.cause?.javaClass?.simpleName}: ${error.cause?.message} url=$currentUrl"
+            )
             lastError = tizenErrorName(error)
             // Адрес без расширения могли принять не за тот тип контента —
             // одна попытка сыграть его как HLS (или наоборот, как обычный файл).
             if (!prepared && !fallbackDone && isContentTypeError(error)) {
                 fallbackDone = true
                 contentType = if (contentType == C.CONTENT_TYPE_HLS) C.CONTENT_TYPE_OTHER else C.CONTENT_TYPE_HLS
+                recorder?.log("PLAYER", "retrying contentType=$contentType for $currentUrl")
                 setMediaAndPrepare()
                 return
             }
@@ -245,7 +302,12 @@ class NativePlayer(
 
         override fun onTracksChanged(tracks: Tracks) = snapshotTracks(tracks)
 
-        override fun onVideoSizeChanged(videoSize: VideoSize) = snapshotSize(videoSize)
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                recorder?.log("PLAYER", "videoSize=${videoSize.width}x${videoSize.height}")
+            }
+            snapshotSize(videoSize)
+        }
     }
 
     init {
@@ -264,6 +326,7 @@ class NativePlayer(
         isLiveHint = true
         contentType = inferContentType(url)
         requestHeaders = basicAuthHeaders(url)
+        recorder?.log("PLAYER", "open contentType=$contentType url=$currentUrl")
         positionMs = 0
         durationMs = 0
         videoSizeJson = ""
@@ -286,15 +349,28 @@ class NativePlayer(
         startTicker()
     }
 
-    fun setLive(live: Boolean) = main.post { isLiveHint = live }
+    fun setLive(live: Boolean) = main.post {
+        isLiveHint = live
+        recorder?.log("PLAYER", "setLive=$live")
+    }
 
-    fun prepare() = main.post { setMediaAndPrepare() }
+    fun prepare() = main.post {
+        recorder?.log("PLAYER", "prepare live=$isLiveHint url=$currentUrl")
+        setMediaAndPrepare()
+    }
 
-    fun play() = main.post { player.play() }
+    fun play() = main.post {
+        recorder?.log("PLAYER", "play()")
+        player.play()
+    }
 
-    fun pause() = main.post { player.pause() }
+    fun pause() = main.post {
+        recorder?.log("PLAYER", "pause()")
+        player.pause()
+    }
 
     fun stop() = main.post {
+        recorder?.log("PLAYER", "stop()")
         player.stop()
         stopTicker()
         main.removeCallbacks(audioWatchdog)
@@ -303,6 +379,7 @@ class NativePlayer(
     }
 
     fun close() = main.post {
+        recorder?.log("PLAYER", "close()")
         player.clearMediaItems()
         stopTicker()
         main.removeCallbacks(audioWatchdog)
@@ -315,7 +392,10 @@ class NativePlayer(
         prepared = false
     }
 
-    fun seekTo(ms: Long) = main.post { if (prepared) player.seekTo(ms.coerceAtLeast(0)) }
+    fun seekTo(ms: Long) = main.post {
+        recorder?.log("PLAYER", "seekTo(${ms}ms) prepared=$prepared")
+        if (prepared) player.seekTo(ms.coerceAtLeast(0))
+    }
 
     /** Язык дорожки по умолчанию (ISO 639-1/-2), например «ru». */
     fun setPreferredAudioLanguage(lang: String) = main.post {
@@ -608,6 +688,7 @@ class NativePlayer(
         if (!AudioPolicy.preferFfmpeg && !AzMediaCodecAudioRenderer.ffmpegAvailable()) {
             audioWatchdogNote = "$reason → альтернатив нет (FFmpeg нет в сборке)"
             Log.w(TAG, "audio watchdog: $reason, but FFmpeg is unavailable")
+            recorder?.log("AUDIO-WD", "reason=$reason -> no FFmpeg available")
             return
         }
         val from = if (AudioPolicy.preferFfmpeg) "FFmpeg" else "MediaCodec"
@@ -615,6 +696,7 @@ class NativePlayer(
         val to = if (AudioPolicy.preferFfmpeg) "FFmpeg" else "MediaCodec"
         audioWatchdogNote = "$reason → $from → $to"
         Log.w(TAG, "audio watchdog: $reason, audio decoders $from -> $to, restarting")
+        recorder?.log("AUDIO-WD", "reason=$reason flip $from -> $to")
         val item = player.currentMediaItem ?: return
         val live = try { player.isCurrentMediaItemLive } catch (e: Throwable) { false }
         val pos = player.currentPosition.coerceAtLeast(0)

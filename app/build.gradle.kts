@@ -10,7 +10,7 @@ plugins {
  * чтобы портал (update.php) корректно сравнивал версии обеих платформ.
  * versionCode = major*10000 + minor*100 + patch  (1.5.32 → 10532).
  */
-val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.32"
+val appVersionName: String = (project.findProperty("AZ_VERSION_NAME") as String?) ?: "1.5.33"
 val appVersionCode: Int = run {
     val parts = appVersionName.split('.').map { it.trim().toIntOrNull() ?: 0 }
     val major = parts.getOrElse(0) { 1 }
