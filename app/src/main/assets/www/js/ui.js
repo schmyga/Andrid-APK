@@ -212,10 +212,22 @@ var UI = (function () {
     /* ---------------- общие помощники ---------------- */
 
     function showScreen(name) {
-        if (name !== 'browse') closeChannelList(true);
-        if (name !== 'browse' && S.catsOpen) {
-            S.catsOpen = false;
-            qs('#ov-cats').classList.add('hidden');
+        if (name !== 'browse') {
+            closeChannelList(true);
+            if (S.movieOpen) closeMovieCard();
+            if (S.detailOpen) closeDetail();
+            if (S.epgOpen) {
+                S.epgOpen = false;
+                qs('#ov-epg').classList.add('hidden');
+            }
+            if (S.searchOpen) {
+                S.searchOpen = false;
+                qs('#ov-search').classList.add('hidden');
+            }
+            if (S.catsOpen) {
+                S.catsOpen = false;
+                qs('#ov-cats').classList.add('hidden');
+            }
         }
         qsa('.screen').forEach(function (s) { s.classList.remove('show'); });
         var target = qs('#scr-' + name);
@@ -2501,9 +2513,8 @@ var UI = (function () {
             var r = S.detailRows[S.detailIdx];
             if (!r || !r.ep) return true;
             var epTitle = S.detailItem.name + ' · S' + r.season + 'E' + r.ep.num;
-            /* серия, как и фильм, открывается карточкой: описание и кнопки
-               «Смотреть» или «Продолжить» / «Смотреть сначала» */
-            closeDetail();
+            /* серия, как и фильм, открывается карточкой поверх списка серий:
+               при отмене (BACK) возвращаемся на ту же серию в #ov-detail */
             openMovieCard(r.ep, epTitle);
             return true;
         }
@@ -2654,6 +2665,7 @@ var UI = (function () {
         var b = S.movieBtns[S.movieIdx];
         var item = S.movieItem;
         var epTitle = S.movieEpTitle;
+        if (epTitle && S.detailOpen) closeDetail();
         closeMovieCard();
         if (!b || !item) return;
         if (epTitle) app().playEpisode(item, epTitle, b.id !== 'resume');
@@ -2683,6 +2695,12 @@ var UI = (function () {
         S.movieEpTitle = '';
         S.movieBtns = [];
         qs('#ov-movie').classList.add('hidden');
+        if (S.detailOpen) {
+            var dr = S.detailRows[S.detailIdx];
+            if (dr && dr.node) focusOn(dr.node, qs('#detail-body'));
+        } else if (S.screen === 'browse' && !overlayOpen()) {
+            focusZone();
+        }
     }
 
     /* ---------------- заставка при недоступном сервере ----------------
@@ -3429,20 +3447,26 @@ var UI = (function () {
             handled = exitKey(code);
         } else {
             if (code === K.BACK) {
-                var now = Date.now();
-                if (S.lastBackAt && now - S.lastBackAt < EXIT_CONFIRM_MS) {
+                if (S.movieOpen || S.detailOpen || S.catsOpen || S.searchOpen ||
+                    S.epgOpen || S.supportOpen) {
                     S.lastBackAt = 0;
-                    showExit();
-                    e.preventDefault();
-                    e.stopPropagation();
-                    return;
+                } else {
+                    var now = Date.now();
+                    if (S.lastBackAt && now - S.lastBackAt < EXIT_CONFIRM_MS) {
+                        S.lastBackAt = 0;
+                        showExit();
+                        e.preventDefault();
+                        e.stopPropagation();
+                        return;
+                    }
+                    S.lastBackAt = now;
                 }
-                S.lastBackAt = now;
             } else {
                 S.lastBackAt = 0;
             }
 
             if (S.movieOpen) handled = movieKey(code);
+            else if (S.detailOpen) handled = detailKey(code);
             else if (S.searchOpen) handled = searchKey(code);
             else if (S.catsOpen) handled = catsKey(code);
             else if (S.pauseOpen) handled = waitKey(code);
@@ -3450,7 +3474,6 @@ var UI = (function () {
             else if (S.epgOpen) handled = epgKey(code);
             else if (S.browseOver) handled = browseKey(code);
             else if (S.playerOpen) handled = playerKey(code);
-            else if (S.detailOpen) handled = detailKey(code);
             else if (S.failSplashOn) handled = failSplashKey(code);
             else if (S.screen === 'settings') handled = settingsKey(code);
             else if (S.screen === 'wait') handled = waitKey(code);

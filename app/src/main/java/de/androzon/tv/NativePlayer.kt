@@ -109,6 +109,7 @@ class NativePlayer(
     private var prepared = false
     private var contentType = C.CONTENT_TYPE_OTHER
     private var fallbackDone = false
+    private var isLiveHint = true
     private var currentUrl = ""
     private var tickerOn = false
     private var tickCount = 0
@@ -260,6 +261,7 @@ class NativePlayer(
         currentUrl = stripUserInfo(url)
         prepared = false
         fallbackDone = false
+        isLiveHint = true
         contentType = inferContentType(url)
         requestHeaders = basicAuthHeaders(url)
         positionMs = 0
@@ -277,13 +279,16 @@ class NativePlayer(
         watchdogRetries = 0
         main.removeCallbacks(audioWatchdog)
         AudioPolicy.preferFfmpeg = !tvDevice
+        player.stop()
+        player.clearMediaItems()
         player.volume = 1f
         trackRefs = emptyList()
         startTicker()
-        setMediaAndPrepare()
     }
 
-    fun prepare() = main.post { player.prepare() }
+    fun setLive(live: Boolean) = main.post { isLiveHint = live }
+
+    fun prepare() = main.post { setMediaAndPrepare() }
 
     fun play() = main.post { player.play() }
 
@@ -373,7 +378,13 @@ class NativePlayer(
             C.CONTENT_TYPE_HLS -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
             C.CONTENT_TYPE_DASH -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
-        player.setMediaItem(builder.build(), true)
+        if (isLiveHint) {
+            player.setMediaItem(builder.build(), true)
+        } else {
+            // Архив M3U (?utc=…&lutc=nowUnix, timeshift_abs-…) часто идёт без #EXT-X-ENDLIST:
+            // C.TIME_UNSET прыгнул бы в конец окна (прямой эфир) вместо начала передачи (0 мс).
+            player.setMediaItem(builder.build(), positionMs.coerceAtLeast(0L))
+        }
         player.prepare()
     }
 

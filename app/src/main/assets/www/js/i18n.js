@@ -128,6 +128,10 @@ var I18N = (function () {
             'update.latest': 'У вас последняя версия',
             'update.error': 'Не удалось проверить обновления',
             'update.manual': 'Новая версия {v}: установите WGT вручную или на сайте поддержки',
+            'update.downloading': 'Скачивание обновления: {p}%',
+            'update.installing': 'Запуск установки обновления…',
+            'update.permission': 'Разрешите установку обновлений для AndrozonTV и нажмите Назад',
+            'update.failed': 'Не удалось скачать обновление',
 
             'exit.title': 'Хотите выйти?',
             'exit.yes': 'Да',
@@ -358,6 +362,10 @@ var I18N = (function () {
             'update.latest': 'Sie haben die aktuellste Version',
             'update.error': 'Update-Prüfung fehlgeschlagen',
             'update.manual': 'Neue Version {v}: WGT manuell installieren oder Support-Seite öffnen',
+            'update.downloading': 'Update wird heruntergeladen: {p}%',
+            'update.installing': 'Update-Installation wird gestartet…',
+            'update.permission': 'Installation für AndrozonTV erlauben und Zurück drücken',
+            'update.failed': 'Update-Download fehlgeschlagen',
 
             'exit.title': 'Möchten Sie beenden?',
             'exit.yes': 'Ja',
@@ -588,6 +596,10 @@ var I18N = (function () {
             'update.latest': 'You have the latest version',
             'update.error': 'Could not check for updates',
             'update.manual': 'New version {v}: install the WGT manually or open the support site',
+            'update.downloading': 'Downloading update: {p}%',
+            'update.installing': 'Starting update installer…',
+            'update.permission': 'Allow installs for AndrozonTV and press Back',
+            'update.failed': 'Update download failed',
 
             'exit.title': 'Do you want to exit?',
             'exit.yes': 'Yes',

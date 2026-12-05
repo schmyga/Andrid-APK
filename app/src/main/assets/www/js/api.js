@@ -564,6 +564,8 @@ var API = (function () {
     function parseM3U(text, asVod, base) {
         var lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
         var items = [], epgUrl = '', pending = null;
+        var defCatchup = '', defCatchupSource = '', defCatchupDays = 0;
+        var isAndroid = !!(window.ANDROZON && window.ANDROZON.platform === 'android');
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i].replace(/^\s+|\s+$/g, '');
             if (!line) continue;
@@ -572,24 +574,42 @@ var API = (function () {
                 var m = /(?:url-tvg|x-tvg-url|tvg-url)\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(line);
                 var epgRaw = m ? String(m[1] || m[2] || '') : '';
                 if (epgRaw) epgUrl = epgRaw.split(',')[0].replace(/^\s+|\s+$/g, '');
+                /* Во многих M3U (edem/ilook, glanz, tv.team, ottclub, siptv)
+                   catchup/catchup-source/catchup-days заданы один раз в шапке #EXTM3U */
+                var hdr = parseExtinf(line).attrs;
+                defCatchup = hdr['catchup'] || hdr['catchup-type'] || defCatchup;
+                defCatchupSource = hdr['catchup-source'] || defCatchupSource;
+                var hRec = parseInt(hdr['tvg-rec'], 10) || 0;
+                defCatchupDays = parseInt(hdr['catchup-days'] || hdr['timeshift'] ||
+                    hdr['tvg-shift'] || '0', 10) || (hRec === 1 ? 7 : hRec) || defCatchupDays;
                 continue;
             }
             if (low.indexOf('#extinf') === 0) {
                 var info = parseExtinf(line);
                 var a = info.attrs;
+                var rawCatchup = a['catchup'] !== undefined ? a['catchup']
+                    : (a['catchup-type'] !== undefined ? a['catchup-type'] : defCatchup);
+                var rawDaysStr = a['catchup-days'] !== undefined ? a['catchup-days']
+                    : (a['timeshift'] !== undefined ? a['timeshift']
+                        : (a['tvg-shift'] !== undefined ? a['tvg-shift'] : ''));
+                var disabled = String(rawCatchup || '').toLowerCase() === 'none' ||
+                    a['tvg-rec'] === '0' || rawDaysStr === '0';
                 /* tvg-rec — глубина архива в днях (0/3/7…); «1» у части
                    провайдеров значит просто «есть запись» — берём 7 дней. */
                 var recN = parseInt(a['tvg-rec'], 10) || 0;
                 var recDays = recN === 1 ? 7 : recN;
+                var chCatchup = disabled ? '' : (rawCatchup || '');
+                var chSource = disabled ? '' : (a['catchup-source'] || defCatchupSource || '');
+                var chDays = disabled ? 0 : (parseInt(rawDaysStr || '0', 10) || recDays ||
+                    defCatchupDays || ((chCatchup || chSource) ? 7 : 0));
                 pending = {
                     name: info.name || a['tvg-name'] || U.tr('cat.channel'),
                     icon: String(a['tvg-logo'] || '').trim(),
                     epgId: String(a['tvg-id'] || '').trim(),
                     group: a['group-title'] || '',
-                    catchup: a['catchup'] || '',
-                    catchupDays: parseInt(a['catchup-days'] || a['timeshift'] ||
-                        a['tvg-shift'] || '0', 10) || recDays,
-                    catchupSource: a['catchup-source'] || ''
+                    catchup: chCatchup,
+                    catchupDays: chDays,
+                    catchupSource: chSource
                 };
                 continue;
             }
@@ -603,8 +623,11 @@ var API = (function () {
             if (!pending) continue;
 
             var src = absoluteUrl(line, base);
-            /* AVPlay умеет http/https; rtsp/rtmp/udp не воспроизводятся */
-            if (!/^https?:\/\//i.test(src)) { pending = null; continue; }
+            /* AVPlay умеет http/https; ExoPlayer на Android также поддерживает rtsp/rtmp */
+            if (!(isAndroid ? /^(?:https?|rtsp|rtmp):\/\//i.test(src) : /^https?:\/\//i.test(src))) {
+                pending = null;
+                continue;
+            }
             var kind = asVod || looksLikeVod(src) ? 'movie' : 'live';
             items.push({
                 id: 'i' + items.length,
@@ -827,16 +850,39 @@ var API = (function () {
         var durMin = Math.max(1, Math.round(durSec / 60));
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
-        var src = channel.catchupSource;
+        var src = String(channel.catchupSource || '').replace(/&amp;/gi, '&');
         var baseUrl = String(channel.url || '');
         var q = baseUrl.indexOf('?') >= 0 ? '&' : '?';
         var noQuery = baseUrl.split('?')[0];
         var queryTail = baseUrl.indexOf('?') >= 0 ? baseUrl.substring(baseUrl.indexOf('?')) : '';
+        var nowUnix = Math.floor(Date.now() / 1000);
+        var scheme = String(channel.catchup || '').toLowerCase();
 
         if (src) {
-            out.push(applyTemplate(src.indexOf('http') === 0 ? src : baseUrl + src, channel, prog, this));
+            var templated = applyTemplate(src, channel, prog, this);
+            /* catchup-source бывает полным URL, query-добавкой (?utc=…),
+               абсолютным путём (/archive/…), append-хвостом или относительным путём. */
+            if (/^https?:\/\//i.test(templated)) out.push(templated);
+            else if (templated.charAt(0) === '?' || templated.charAt(0) === '&') {
+                out.push(baseUrl + (templated.charAt(0) === '?' && baseUrl.indexOf('?') >= 0
+                    ? '&' + templated.substring(1) : templated));
+            } else if (scheme === 'append') {
+                out.push(baseUrl + templated);
+            } else {
+                out.push(absoluteUrl(templated, baseUrl));
+            }
         }
-        var scheme = String(channel.catchup || '').toLowerCase();
+
+        /* Обычный M3U, выгруженный из Xtream-панели (/live/user/pass/123.ts|.m3u8) */
+        var xc = /^(https?:\/\/[^\/?#]+)\/(?:live\/)?([^\/?#]+)\/([^\/?#]+)\/(\d+)(?:\.(ts|m3u8))?(?:[?#].*)?$/i.exec(baseUrl);
+        var xcM3u = xc ? (xc[1] + '/timeshift/' + xc[2] + '/' + xc[3] + '/' +
+            durMin + '/' + U.xcDate(prog.start) + '/' + xc[4] + '.m3u8') : '';
+        var xcTs = xc ? (xc[1] + '/timeshift/' + xc[2] + '/' + xc[3] + '/' +
+            durMin + '/' + U.xcDate(prog.start) + '/' + xc[4] + '.ts') : '';
+        if (xc && (scheme === 'xc' || /\.ts(\?|$)/i.test(baseUrl))) {
+            out.push(xcM3u);
+            out.push(xcTs);
+        }
 
         /* Flussonic / Nimble / uplist (mylistbest и аналоги): архив часто отдаётся
            путями index-<utc>-<dur>.m3u8, archive-<utc>-<dur>.m3u8 или timeshift_abs-<utc>.m3u8 */
@@ -844,16 +890,29 @@ var API = (function () {
             '/index-' + sUnix + '-' + durSec + '.m3u8') + queryTail;
         var fluArch = noQuery.replace(/\/(?:index|mono|playlist|video)\.m3u8$/i,
             '/archive-' + sUnix + '-' + durSec + '.m3u8') + queryTail;
+        var fluAbs = noQuery.replace(/\/(index|mono|playlist|video)\.m3u8$/i,
+            '/$1-timeshift_abs-' + sUnix + '.m3u8') + queryTail;
+        var fluAbsPlain = noQuery.replace(/\/(?:index|mono|playlist|video)\.m3u8$/i,
+            '/timeshift_abs-' + sUnix + '.m3u8') + queryTail;
 
-        if (scheme === 'flussonic' || scheme === 'fs' || scheme === 'flussonic-hls') {
+        if (scheme === 'flussonic' || scheme === 'fs' || scheme === 'flussonic-hls' || scheme === 'flussonic-ts') {
             if (fluIndex !== baseUrl) out.push(fluIndex);
             if (fluArch !== baseUrl) out.push(fluArch);
+            if (fluAbs !== baseUrl) out.push(fluAbs);
+            if (fluAbsPlain !== baseUrl) out.push(fluAbsPlain);
             out.push(baseUrl + '/timeshift/' + U.flussonicDate(prog.start) + '/' + durSec);
         }
-        /* utc/lutc — схема Xtream/Flussonic/mylistbest: отдают архивный плейлист. */
+        /* utc/lutc — схема Xtream/Flussonic/mylistbest/edem/ilook. У одних серверов lutc —
+           текущее серверное время, у других конец запрошенного окна; поддерживаем
+           обе формы, причём распространённую uplist/mylistbest/ilook ставим первой. */
+        out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + nowUnix);
         out.push(baseUrl + q + 'utc=' + sUnix + '&lutc=' + eUnix);
         if (fluIndex !== baseUrl) out.push(fluIndex);
         if (fluArch !== baseUrl) out.push(fluArch);
+        if (fluAbs !== baseUrl) out.push(fluAbs);
+        if (fluAbsPlain !== baseUrl) out.push(fluAbsPlain);
+        if (xcM3u) out.push(xcM3u);
+        if (xcTs) out.push(xcTs);
         out.push(baseUrl + q + 'start=' + U.xcDate(prog.start) + '&end=' + U.xcDate(prog.stop));
         out.push(baseUrl + q + 'start=' + sUnix + '&end=' + eUnix);
         out.push(baseUrl + q + 'duration=' + durMin + '&timestamp=' + sUnix);
@@ -1845,9 +1904,19 @@ var API = (function () {
         return Promise.reject(new Error('no loadAll'));
     };
 
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+
     function applyTemplate(tpl, channel, prog, provider) {
         var sUnix = Math.floor(prog.start / 1000);
         var eUnix = Math.floor(prog.stop / 1000);
+        var nowUnix = Math.floor(Date.now() / 1000);
+        var dt = new Date(prog.start);
+        var Y = String(dt.getUTCFullYear());
+        var mo = pad2(dt.getUTCMonth() + 1);
+        var dy = pad2(dt.getUTCDate());
+        var H = pad2(dt.getUTCHours());
+        var M = pad2(dt.getUTCMinutes());
+        var S = pad2(dt.getUTCSeconds());
         var url = channel.url || '';
         var isXtream = provider && provider.kind === 'xtream';
         if (isXtream) url = provider.streamUrl(channel);
@@ -1859,13 +1928,35 @@ var API = (function () {
             '{utc}': String(sUnix),
             '{lutc}': String(eUnix),
             '{timestamp}': String(sUnix),
+            '{now}': String(nowUnix),
+            '{offset}': String(Math.max(0, nowUnix - sUnix)),
             '{duration}': String(Math.max(1, Math.round((prog.stop - prog.start) / 1000))),
             '{durm}': String(Math.max(1, Math.round((prog.stop - prog.start) / 60000))),
+            '{Y}': Y, '{m}': mo, '{d}': dy, '{H}': H, '{M}': M, '{S}': S,
             '{host}': provider ? (provider.host || '') : '',
             '{user}': provider ? (provider.p.user || '') : '',
             '{pass}': provider ? (provider.p.pass || '') : ''
         };
-        var out = tpl;
+        var out = String(tpl || '').replace(/&amp;/gi, '&');
+        /* IPTV M3U catchup standard: ${start}/${timestamp} are Unix seconds.
+           Наши старые {start}/{end} остаются датами Xtream (Y-m-d:H-i). */
+        var dollarMap = {
+            '${start}': String(sUnix),
+            '${end}': String(eUnix),
+            '${utc}': String(sUnix),
+            '${lutc}': String(eUnix),
+            '${timestamp}': String(nowUnix),
+            '${now}': String(nowUnix),
+            '${offset}': String(Math.max(0, nowUnix - sUnix)),
+            '${duration}': String(Math.max(1, eUnix - sUnix)),
+            '${Y}': Y, '${m}': mo, '${d}': dy, '${H}': H, '${M}': M, '${S}': S
+        };
+        var dk;
+        for (dk in dollarMap) {
+            if (Object.prototype.hasOwnProperty.call(dollarMap, dk)) {
+                out = out.split(dk).join(dollarMap[dk]);
+            }
+        }
         for (var k in map) {
             if (Object.prototype.hasOwnProperty.call(map, k)) {
                 out = out.split(k).join(map[k]);

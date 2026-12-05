@@ -20,7 +20,9 @@ import android.widget.Toast
 class AndroidBridge(
     private val activity: Activity,
     private val player: NativePlayer,
-    private val device: DeviceAddress
+    private val device: DeviceAddress,
+    private val updater: ApkUpdater,
+    private val onReloadApp: () -> Unit
 ) {
     private val isTv: Boolean = detectTv(activity)
 
@@ -67,6 +69,11 @@ class AndroidBridge(
     @JavascriptInterface
     fun playerOpen(url: String) {
         player.open(url)
+    }
+
+    @JavascriptInterface
+    fun playerSetLive(live: Boolean) {
+        player.setLive(live)
     }
 
     @JavascriptInterface
@@ -146,6 +153,18 @@ class AndroidBridge(
             if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    /** Полная перезагрузка веб-слоя после смены плейлиста/профиля на портале. */
+    @JavascriptInterface
+    fun reloadApp() {
+        onReloadApp()
+    }
+
+    /** Скачать и установить обновление APK поверх приложения без потери настроек. */
+    @JavascriptInterface
+    fun installUpdate(url: String) {
+        updater.start(url)
     }
 
     /** Выход из приложения (BACK → «Да» в диалоге выхода). */

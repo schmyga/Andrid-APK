@@ -483,7 +483,7 @@ body.playing #app, html.playing #app { background: transparent; }
 }
 
 /* ---------- карточка фильма: постер справа, данные слева ---------- */
-#ov-movie { z-index: 48; }
+#ov-movie { z-index: 49; }
 .movie-main { flex: 1; display: flex; min-height: 0; }
 .movie-info { flex: 1; display: flex; flex-direction: column; min-width: 0; padding-right: 34px; }
 #movie-meta { margin-top: 6px; }

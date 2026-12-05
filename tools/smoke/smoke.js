@@ -18,7 +18,7 @@ vc.on('warn', (...a) => log.push('console.warn: ' + a.join(' ')));
 let prepareCount = 0;
 const mock = {
   isTv: () => false,   // телефон: слой касаний (ползунок, кнопки ±30, подсказки)
-  appVersion: () => '1.5.23',
+  appVersion: () => '1.5.32',
   platform: () => 'android',
   androidVersion: () => 30,
   deviceModel: () => 'Test Box',
@@ -27,6 +27,7 @@ const mock = {
   macSource: () => 'ethernet',
   refreshAddress: () => 'AA:BB:CC:DD:EE:FF',
   playerOpen: (url) => { calls.push(['open', url]); },
+  playerSetLive: (live) => { calls.push(['setLive', !!live]); },
   playerPrepare: () => { calls.push(['prepare', ++prepareCount]); },
   playerPlay: () => calls.push(['play']),
   playerPause: () => calls.push(['pause']),
@@ -51,6 +52,8 @@ const mock = {
   playerDisplayMethod: (mode) => calls.push(['display', mode]),
   setPreferredAudioLanguage: () => {},
   keepScreenOn: (on) => calls.push(['keepScreenOn', on]),
+  reloadApp: () => calls.push(['reloadApp']),
+  installUpdate: (url) => calls.push(['installUpdate', url]),
   exit: () => calls.push(['exit']),
   openUrl: (url) => calls.push(['openUrl', url]),
   toast: (t) => calls.push(['toast', t])
@@ -108,7 +111,7 @@ function check(name, cond, extra) {
   check('webapis.avplay заменён мостом', !!(W.webapis && W.webapis.avplay && W.webapis.avplay.open));
   check('tizen.application есть (exit/openUrl)', !!(W.tizen && W.tizen.application && W.tizen.application.getCurrentApplication));
   check('ANDROZON.platform = android', W.ANDROZON && W.ANDROZON.platform === 'android');
-  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.23', W.ANDROZON && W.ANDROZON.version);
+  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.32', W.ANDROZON && W.ANDROZON.version);
 
   // --- адрес устройства ---
   const S = W.UI.state;
@@ -410,18 +413,31 @@ function check(name, cond, extra) {
     const played = [];
     const origPlayEp = W.App.playEpisode;
     W.App.playEpisode = (ep, title, fromStart) => { played.push([ep.id, title, fromStart]); };
-    S5.detailRows[1].node.click();       // касание второй серии (слой касаний → стрелки + OK)
-    check('касание серии → карточка серии, панель закрыта', S5.movieOpen === true && S5.detailOpen === false && document.getElementById('ov-detail').classList.contains('hidden') && !document.getElementById('ov-movie').classList.contains('hidden'));
+    // Имитируем открытое меню поверх живого эфира (главный кейс бага с залипающей карточкой сериала!)
+    S5.playerOpen = true; S5.browseOver = true;
+    S5.detailRows[1].node.click();       // касание второй серии → карточка серии поверх списка серий
+    check('касание серии → карточка серии поверх списка серий', S5.movieOpen === true && S5.detailOpen === true && !document.getElementById('ov-movie').classList.contains('hidden'));
     check('карточка: «Дом · S1E2»', document.getElementById('movie-title').textContent === 'Дом · S1E2', document.getElementById('movie-title').textContent);
     check('карточка: описание сериала и название серии', document.getElementById('movie-desc').textContent === 'Описание сериала с сервера' && /Встреча/.test(document.getElementById('movie-meta').textContent), document.getElementById('movie-meta').textContent);
+    // BACK из карточки серии возвращает к списку серий (на ту же 2-ю серию), а второй BACK закрывает сериал, не трогая browseOver и не открывая выход!
+    W.__azKey(10009);
+    check('BACK из карточки серии возвращает в список серий (detailIdx=1)', S5.movieOpen === false && S5.detailOpen === true && S5.detailIdx === 1 && S5.exitOpen === false);
+    W.__azKey(10009);
+    check('второй BACK закрывает список серий поверх эфира (не залипает!)', S5.detailOpen === false && document.getElementById('ov-detail').classList.contains('hidden') && S5.browseOver === true && S5.exitOpen === false);
+    // Снова открываем сериал и запускаем серию кнопкой «Смотреть»
+    W.__azKey(13);
+    await sleep(60);
+    S5.detailRows[1].node.click();
     const b1 = Array.from(document.querySelectorAll('#movie-actions .movie-btn')).map((b) => b.textContent);
     check('непросмотренная серия: кнопка «Смотреть»', b1.join('|') === W.I18N.t('movie.watch'), b1.join('|'));
     document.querySelector('#movie-actions .movie-btn').click();
-    check('«Смотреть» → playEpisode(e2, "Дом · S1E2", с начала)', played.length === 1 && played[0][0] === 'e2' && played[0][1] === 'Дом · S1E2' && played[0][2] === true, JSON.stringify(played));
+    check('«Смотреть» → закрывает оба окна и запускает playEpisode(e2, "Дом · S1E2", с начала)', S5.movieOpen === false && S5.detailOpen === false && played.length === 1 && played[0][0] === 'e2' && played[0][1] === 'Дом · S1E2' && played[0][2] === true, JSON.stringify(played));
     // недосмотренная серия → «Смотреть сначала» + «Продолжить»
     W.U.storageSet('resume', { '|e1': { p: 120000, d: 1800000, t: 5000 } });
-    W.__azKey(10009); // BACK из плеера (закрывает его)
-    S5.detailOpen = true; S5.detailRows[0].node.click();
+    S5.playerOpen = false; S5.browseOver = false;
+    W.__azKey(13);
+    await sleep(60);
+    S5.detailRows[0].node.click();
     const b2 = Array.from(document.querySelectorAll('#movie-actions .movie-btn')).map((b) => b.textContent);
     check('недосмотренная серия: «Сначала» и «Продолжить»', b2.join('|') === W.I18N.t('movie.restart') + '|' + W.I18N.t('movie.resume'), b2.join('|'));
     document.querySelectorAll('#movie-actions .movie-btn')[1].click();
@@ -511,6 +527,110 @@ function check(name, cond, extra) {
     await sleep(30);
     W.App.liveChannel = origLive;
     W.UI.closePlayer();
+  }
+
+  // --- телефон: выбор категорий и поиска в видеотеке (Фильмы) ---
+  {
+    const SC = W.UI.state;
+    const origCats = W.App.cats;
+    const origItems = W.App.items;
+    const origIsLoaded = W.App.isLoaded;
+    const origEnsureTab = W.App.ensureTab;
+    const origVodTabs = W.App.vodTabs;
+    W.App.vodTabs = () => ['live', 'movies', 'series'];
+    W.App.cats = (tab) => (tab === 'movies' ? [{ id: 'act', name: 'Боевики' }, { id: 'com', name: 'Комедии' }] : []);
+    W.App.items = (tab) => (tab === 'movies' ? [
+      { id: 'm1', name: 'Фильм 1', cat: 'act', kind: 'movie' },
+      { id: 'm2', name: 'Фильм 2', cat: 'com', kind: 'movie' }
+    ] : []);
+    W.App.isLoaded = () => true;
+    W.App.ensureTab = () => Promise.resolve();
+    W.UI.showBrowse();
+    W.UI.setTab('movies', true);
+    await sleep(60);
+    const catRow = document.querySelector('#cat-list [data-i="2"]'); // «Категории» (__cats)
+    check('строка «Категории» отрендерена в Фильмах', !!catRow && SC.cats[2] && SC.cats[2].id === '__cats');
+    catRow.click();
+    check('касание «Категории» на телефоне открывает окно #ov-cats', SC.catsOpen === true && !document.getElementById('ov-cats').classList.contains('hidden'));
+    const tiles = document.querySelectorAll('#ov-cats-grid .cattile');
+    check('плитки категорий созданы (Новые, Все, Боевики, Комедии)', tiles.length === 4, tiles.length);
+    tiles[2].click(); // «Боевики»
+    check('касание плитки «Боевики» выбирает категорию и фильтрует фильмы', SC.catsOpen === false && SC.chosen.movies && SC.chosen.movies.id === 'act' && SC.view.length === 1 && SC.view[0].id === 'm1', JSON.stringify(SC.view));
+    const searchRow = document.querySelector('#cat-list [data-i="0"]'); // «Поиск» (__search)
+    searchRow.click();
+    check('касание «Поиск» на телефоне открывает экранную клавиатуру #ov-search', SC.searchOpen === true && !document.getElementById('ov-search').classList.contains('hidden'));
+    document.getElementById('search-close').click();
+    check('касание подсказки закрытия закрывает #ov-search', SC.searchOpen === false && document.getElementById('ov-search').classList.contains('hidden'));
+    W.App.cats = origCats;
+    W.App.items = origItems;
+    W.App.isLoaded = origIsLoaded;
+    W.App.ensureTab = origEnsureTab;
+    W.App.vodTabs = origVodTabs;
+  }
+
+  // --- архив на обычных M3U-плейлистах + флаг live/archive для ExoPlayer ---
+  {
+    const origReq = W.U.request;
+    const sampleM3u = [
+      '#EXTM3U url-tvg="http://epg.test/epg.xml.gz" catchup="shift" catchup-source="?utc=${start}&lutc=${timestamp}" catchup-days="5"',
+      '#EXTINF:-1 tvg-id="ch1" group-title="Общие",Первый',
+      'http://stream.test/iptv/ch1/index.m3u8?token=xyz',
+      '#EXTINF:-1 tvg-id="ch2" catchup-type="flussonic",Второй',
+      'http://flu.test/ch2/mono.m3u8',
+      '#EXTINF:-1 tvg-id="ch3" tvg-rec="0",Без архива',
+      'http://stream.test/iptv/ch3/index.m3u8',
+      '#EXTINF:-1 tvg-id="ch4" tvg-rec="3",Xtream TS',
+      'http://xc.test:8080/live/u1/p1/777.ts'
+    ].join('\n');
+    W.U.request = () => Promise.resolve(sampleM3u);
+    const prov = W.API.create({ kind: 'm3u', playlists: [{ name: 'Main', url: 'http://m3u.test/list.m3u8' }] });
+    const loaded = await prov.loadLive();
+    check('M3U шапка #EXTM3U передаёт catchup/catchup-days каналам', loaded.items.length === 4 && loaded.items[0].archive === 5 && loaded.items[0].catchup === 'shift', JSON.stringify(loaded.items[0]));
+    check('M3U catchup-type="flussonic" и tvg-rec="0" корректно разобраны', loaded.items[1].catchup === 'flussonic' && loaded.items[1].archive === 5 && loaded.items[2].archive === 0 && loaded.items[2].catchup === '');
+    const prog = { start: 1700000000000, stop: 1700003600000, title: 'Новости' };
+    const v1 = prov.catchupVariants(loaded.items[0], prog);
+    check('catchup-source с ${start}/${timestamp} подставлен без двойного "?"', /^http:\/\/stream\.test\/iptv\/ch1\/index\.m3u8\?token=xyz&utc=1700000000&lutc=\d+$/.test(v1[0]), v1[0]);
+    const v2 = prov.catchupVariants(loaded.items[1], prog);
+    check('Flussonic M3U генерирует index-… и timeshift_abs-…', v2.some((u) => u.indexOf('/index-1700000000-3600.m3u8') > 0) && v2.some((u) => u.indexOf('timeshift_abs-1700000000.m3u8') > 0), JSON.stringify(v2.slice(0, 4)));
+    const v4 = prov.catchupVariants(loaded.items[3], prog);
+    const xcProv = W.API.create({ kind: 'm3u', playlists: [{ name: 'XC', url: 'http://xc.test/get.php' }] });
+    W.U.request = () => Promise.resolve('#EXTM3U\n#EXTINF:-1 tvg-rec="3",XC Ch\nhttp://xc.test:8080/live/u1/p1/777.ts\n');
+    const xcLoaded = await xcProv.loadLive();
+    const v4Pure = xcProv.catchupVariants(xcLoaded.items[0], prog);
+    check('Xtream-M3U (.ts) генерирует /timeshift/u1/p1/…/777.m3u8 и .ts первым кандидатом', v4.some((u) => u.indexOf('http://xc.test:8080/timeshift/u1/p1/60/') === 0) && v4Pure[0].indexOf('http://xc.test:8080/timeshift/u1/p1/60/') === 0 && /\.m3u8$/.test(v4Pure[0]), v4Pure[0]);
+    W.U.request = origReq;
+
+    const mark1 = calls.length;
+    const ap = W.Player.play('http://flu.test/ch2/index-1700000000-3600.m3u8', { live: false }).catch(() => {});
+    await sleep(40);
+    W.__azPlayerEvent('prepared');
+    await ap;
+    const sub1 = calls.slice(mark1);
+    check('архивный поток передаёт playerSetLive(false) (старт с 0 мс, а не live-edge)', sub1.some((c) => c[0] === 'setLive' && c[1] === false), JSON.stringify(sub1.filter((c) => c[0] === 'setLive')));
+    W.Player.stop();
+  }
+
+  // --- OTA-обновление с iptv.androzon.de/apk/ и перезагрузка при смене плейлиста ---
+  {
+    const origReq = W.U.request;
+    W.U.request = (url) => {
+      if (url.indexOf('/apk/') >= 0) {
+        return Promise.resolve({ ok: true, platform: 'android', version: '1.5.99', url: 'https://iptv.androzon.de/apk/app-release.apk' });
+      }
+      return Promise.resolve({ version: '1.5.23', url: '' });
+    };
+    const mark2 = calls.length;
+    await W.App.checkUpdate(true);
+    check('checkUpdate видит новую версию 1.5.99 в /apk/', W.App.hasUpdate() === true && W.App.updateVersion() === '1.5.99', W.App.updateVersion());
+    W.App.openUpdate();
+    check('openUpdate запускает встроенный установщик installUpdate(apkUrl)', calls.slice(mark2).some((c) => c[0] === 'installUpdate' && c[1] === 'https://iptv.androzon.de/apk/app-release.apk'), JSON.stringify(calls.slice(mark2)));
+    W.__azUpdateEvent('progress', 45);
+    check('прогресс скачивания APK показывается пользователю', /45%/.test(document.getElementById('toast').textContent), document.getElementById('toast').textContent);
+
+    const mark3 = calls.length;
+    W.App.restart();
+    check('смена плейлиста вызывает чистую перезагрузку AndrozonNative.reloadApp()', calls.slice(mark3).some((c) => c[0] === 'reloadApp'));
+    W.U.request = origReq;
   }
 
   // --- выход ---

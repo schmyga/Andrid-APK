@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var player: NativePlayer
     private lateinit var device: DeviceAddress
+    private lateinit var updater: ApkUpdater
     private lateinit var gestures: GestureDetector
     private val main = Handler(Looper.getMainLooper())
 
@@ -66,7 +67,11 @@ class MainActivity : ComponentActivity() {
 
         device = DeviceAddress(this)
         player = NativePlayer(this, playerView) { name, value -> emitToJs(name, value) }
-        webView.addJavascriptInterface(AndroidBridge(this, player, device), JS_BRIDGE)
+        updater = ApkUpdater(this) { state, value -> emitUpdateToJs(state, value) }
+        webView.addJavascriptInterface(
+            AndroidBridge(this, player, device, updater) { reloadWebApp() },
+            JS_BRIDGE
+        )
 
         configureWebView()
 
@@ -241,6 +246,7 @@ class MainActivity : ComponentActivity() {
             timersPaused = false
         }
         installImmersive()
+        updater.resumePendingInstall()
     }
 
     override fun onPause() {
@@ -286,12 +292,31 @@ class MainActivity : ComponentActivity() {
 
     private fun injectKey(code: Int) = evaluate(JS_KEY_PREFIX + code + ")")
 
+    private fun reloadWebApp() {
+        main.post {
+            player.close()
+            try {
+                webView.stopLoading()
+            } catch (_: Throwable) {
+            }
+            webView.loadUrl(START_URL)
+        }
+    }
+
     private fun emitToJs(name: String, value: String?) {
         val arg = if (value != null) {
             val asNumber = value.toLongOrNull()
             if (asNumber != null) asNumber.toString() else JSONObject.quote(value)
         } else "null"
         evaluate(JS_EVENT_PREFIX + JSONObject.quote(name) + "," + arg + ")")
+    }
+
+    private fun emitUpdateToJs(state: String, value: String?) {
+        val arg = if (value != null) {
+            val asNumber = value.toLongOrNull()
+            if (asNumber != null) asNumber.toString() else JSONObject.quote(value)
+        } else "null"
+        evaluate(JS_UPDATE_PREFIX + JSONObject.quote(state) + "," + arg + ")")
     }
 
     private fun evaluate(js: String) {
@@ -310,6 +335,7 @@ class MainActivity : ComponentActivity() {
         private const val JS_LONG_PRESS = "window.__azLongPress&&window.__azLongPress()"
         private const val JS_NETWORK_CHANGED = "window.__azNetworkChanged&&window.__azNetworkChanged()"
         private const val JS_EVENT_PREFIX = "window.__azPlayerEvent&&window.__azPlayerEvent("
+        private const val JS_UPDATE_PREFIX = "window.__azUpdateEvent&&window.__azUpdateEvent("
         private const val JS_BACKGROUND = "window.__azBackground&&window.__azBackground()"
     }
 }

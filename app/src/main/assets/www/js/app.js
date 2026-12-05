@@ -105,7 +105,7 @@ var App = (function () {
 
     function profileKey(p) {
         if (!p) return '';
-        return [p.kind, p.host, p.user, p.pass, JSON.stringify(p.playlists || []),
+        return [p.kind, p.host, p.user, p.pass, p.liveUrl || '', JSON.stringify(p.playlists || []),
             p.vodKind, p.vodUrl, p.vodUser, p.vodPass, p.vodKey, p.vodAuth,
             p.epgUrl, p.catchupTemplate, p.posterBase].join('|');
     }
@@ -236,7 +236,7 @@ var App = (function () {
                 }
                 return;
             }
-            state.nextCheck = now + (wait || blocked || paused ? 10000 : 45000);
+            state.nextCheck = now + (wait || blocked || paused ? 10000 : 20000);
             checkConfig(false);
         }, 1000);
     }
@@ -277,11 +277,13 @@ var App = (function () {
     /* Портал очистил настройки устройства: гасим источник и все списки,
        возвращаемся к экрану активации. Лицензия на портале не тронута. */
     function clearSource() {
-        if (window.Player.isActive() || (UI.state && UI.state.playerOpen)) stopPlayer();
+        if (window.Player.isActive() || (UI.state && UI.state.playerOpen) || state.now) stopPlayer();
+        state.applying = false;
         state.provider = null;
         state.profile = null;
         resetData();
         U.storageDel('profile');
+        UI.loadingStop();
         state.status = 'waiting';
         UI.showWait();
         UI.setWaitStatus('wait.notFound');
@@ -316,7 +318,13 @@ var App = (function () {
 
         fetchConfig().then(function (res) {
             state.checking = false;
-            if (res && res.update) noteUpdate(res.update);
+            if (res && res.update) {
+                var isAndr = window.ANDROZON && window.ANDROZON.platform === 'android';
+                if (!isAndr || res.update.platform === 'android' ||
+                    /\.apk(\?|$)/i.test(String(res.update.url || ''))) {
+                    noteUpdate(res.update);
+                }
+            }
             if (res && res.ok === false && String(res.error || '') === 'not_found') {
                 if (state.provider || U.storageGet('profile', null)) { blockDevice('deleted'); return; }
                 state.status = 'waiting';
@@ -362,6 +370,18 @@ var App = (function () {
         if (changed) {
             vodSeenReset();
             archMapReset();
+            /* Настройки изменились на клиентском портале во время просмотра.
+               Простая подмена provider оставляла плеер со старым потоком и
+               приложение зависало. Сначала сохраняем новый профиль, затем
+               делаем полный контролируемый перезапуск. */
+            if (state.profile && state.provider) {
+                adoptPortalMac(prof.deviceMac);
+                adoptProfile(prof);
+                state.applying = false;
+                UI.toast(T('toast.settingsUpdated'));
+                restart();
+                return;
+            }
         }
         /* Данные уже загружены по этому профилю — опрос портала не должен
            перезагружать плейлист каждые 20 секунд. */
@@ -590,19 +610,25 @@ var App = (function () {
             adoptPortalMac(cached.deviceMac);
             adoptProfile(cached);
             state.status = 'waiting';
+            startPolling();
+            state.nextCheck = Date.now() + 4000;
             ensureTab('live').then(function () {
+                if (state.provider === null) return;
                 state.status = 'ok';
                 state.loadedAt = Date.now();
                 warmStart();
                 bootReady(function () {
+                    if (state.provider === null) return;
                     UI.bootFinish(function () {
                         enterBrowse();
                         startPolling();
                     });
                 });
             }, function () {
+                if (state.provider === null) return;
                 state.status = 'error';
                 bootReady(function () {
+                    if (state.provider === null) return;
                     UI.bootFinish(function () {
                         UI.showWait();
                         UI.setWaitStatus('wait.sourceError', true);
@@ -2371,27 +2397,53 @@ var App = (function () {
         }, function () { return ''; });
     }
 
+    function countExtinf(s) {
+        if (!s) return 0;
+        var m = s.match(/#EXTINF:/g);
+        return m ? m.length : 0;
+    }
+
     /* Сервер без архива часто игнорирует utc/lutc и отдаёт live-master.
-       Архив узнаём по VOD/ENDLIST или по дочернему index-…/dvr-… плейлисту. */
+       Архив узнаём по VOD/EVENT/ENDLIST, по дочернему index-/archive-/dvr-/timeshift
+       плейлисту или по сдвигу последовательности сегментов относительно live. */
     function looksArchive(text, liveText) {
         if (!text || text.indexOf('#EXTM3U') < 0) return false;
         if (liveText && text === liveText) return false;
-        if (text.indexOf('#EXT-X-PLAYLIST-TYPE:VOD') >= 0) return true;
+        if (/#EXT-X-PLAYLIST-TYPE:\s*(?:VOD|EVENT)\b/i.test(text)) return true;
         if (text.indexOf('#EXT-X-ENDLIST') >= 0) return true;
         if (text.indexOf('#EXT-X-STREAM-INF') >= 0) {
-            var m = /^([^\r\n#]+\.m3u8[^\r\n]*)$/mi.exec(text);
-            return !!(m && /index-|dvr-|[?&](utc|start|from)=/i.test(m[1]));
+            var m = /^([^\r\n#]+)$/mi.exec(text.replace(/^#.*$/gm, '').replace(/^\s+/gm, ''));
+            var child = m ? m[1] : '';
+            if (/(?:index|mono|video|archive|dvr|timeshift)[-_]|\/(?:arch|archive|dvr|timeshift)\/|[?&](?:utc|lutc|start|from|offset|timestamp)=/i.test(child)) {
+                return true;
+            }
+            if (liveText && liveText.indexOf('#EXT-X-STREAM-INF') >= 0) {
+                var lm = /^([^\r\n#]+)$/mi.exec(liveText.replace(/^#.*$/gm, '').replace(/^\s+/gm, ''));
+                if (child && lm && lm[1] && child.split('?')[0] !== lm[1].split('?')[0]) return true;
+            }
+            return false;
         }
         /* Сервер отдал медиаплейлист напрямую (без master): архив отличаем
-           от эфира по media-sequence 0 и сегментам на архивном пути —
-           /arch/, dvr, timeshift или с utc/lutc в адресе. */
+           от эфира по архивным путям сегментов, дате в пути (Flussonic YYYY/MM/DD),
+           большому окну сегментов или заметному отличию MEDIA-SEQUENCE от live. */
         if (text.indexOf('#EXTINF:') >= 0) {
+            var seg = /(?:https?:)?\/\/[^\s"'<>]+\/arch\/|\/(?:arch|archive|dvr|timeshift)\/|[?&](?:utc|lutc|start|from|offset)=|\b20\d\d\/\d\d\/\d\d\/\d\d\//i.test(text);
+            if (seg) {
+                if (!liveText || liveText.indexOf('#EXTINF:') < 0) return true;
+                var firstSeg = /^([^\r\n#]+\.(?:ts|m4s|aac|mp4)[^\r\n]*)$/mi.exec(text);
+                var liveFirstSeg = /^([^\r\n#]+\.(?:ts|m4s|aac|mp4)[^\r\n]*)$/mi.exec(liveText);
+                if (!firstSeg || !liveFirstSeg || firstSeg[1] !== liveFirstSeg[1]) return true;
+            }
             var seq = /#EXT-X-MEDIA-SEQUENCE:\s*(\d+)/.exec(text);
             if (!seq) return false;
-            var seg = /(?:https?:)?\/\/[^\s"'<>]+\/arch\/|\/(?:arch|dvr|timeshift)\/|[?&](?:utc|lutc)=/i.test(text);
-            if (seg) return true;
+            var seqNum = parseInt(seq[1], 10);
+            var liveSeq = liveText ? /#EXT-X-MEDIA-SEQUENCE:\s*(\d+)/.exec(liveText) : null;
+            if (liveSeq && Math.abs(seqNum - parseInt(liveSeq[1], 10)) > 12) return true;
+            var cnt = countExtinf(text);
+            var liveCnt = countExtinf(liveText);
+            if (cnt >= 20 && (!liveCnt || cnt > liveCnt * 2 + 6)) return true;
             var liveMedia = liveText && liveText.indexOf('#EXTINF:') >= 0;
-            return parseInt(seq[1], 10) === 0 && !liveMedia;
+            return seqNum === 0 && !liveMedia;
         }
         return false;
     }
@@ -2400,13 +2452,16 @@ var App = (function () {
         vars = vars && vars.length ? vars : (state.provider.catchupVariants(channel, prog) || []);
         if (!vars.length) return Promise.resolve('');
         var liveUrl = state.provider.kind === 'm3u' ? state.provider.streamUrl(channel) : '';
-        var liveProbe = /\.m3u8?(\?|$)/i.test(liveUrl) ? fetchText(liveUrl, 5000) : Promise.resolve('');
+        var canProbeLive = state.provider.kind === 'm3u' && liveUrl && !/\.ts(\?|$)/i.test(liveUrl);
+        var liveProbe = canProbeLive ? fetchText(liveUrl, 5000) : Promise.resolve('');
         return liveProbe.then(function (liveText) {
+            var liveIsHls = liveText && liveText.indexOf('#EXTM3U') >= 0;
             var i = 0, any = false;
             function next() {
                 if (i >= vars.length) return any ? '' : (vars[0] || '');
                 var url = vars[i++];
-                if (!/\.m3u8?(\?|$)/i.test(url)) return url;
+                var shouldProbe = /\.m3u8?(\?|$)/i.test(url) || (liveIsHls && !/\.ts(\?|$)/i.test(url));
+                if (!shouldProbe) return url;
                 return fetchText(url, 6000).then(function (text) {
                     if (text) any = true;
                     if (looksArchive(text, liveText)) return url;
@@ -2519,12 +2574,25 @@ var App = (function () {
         return !!(state.now && state.now.catchup && state.catchupCtx && state.catchupCtx.channel && state.catchupCtx.prog);
     }
 
+    /* HLS-архив нередко начинает позицию не с нуля, а с временной метки
+       первого сегмента. Запоминаем стартовую позицию открытого потока и
+       вычитаем её, чтобы шкала прогресса и склейка передач были точными. */
+    function catchupStreamPosition(ctx) {
+        var raw = window.Player.position ? (window.Player.position() || 0) : 0;
+        if (!state.provider || state.provider.kind !== 'm3u') return raw;
+        if (!window.Player.isActive || !window.Player.isActive()) return 0;
+        if (ctx.playerBasePosition === undefined || ctx.playerBasePosition === null) {
+            ctx.playerBasePosition = raw;
+        }
+        return Math.max(0, raw - ctx.playerBasePosition);
+    }
+
     function catchupProgress() {
         var ctx = state.catchupCtx;
         if (!isCatchupPlaying()) return null;
         var prog = ctx.prog;
         var startAbs = ctx.startAbs || prog.start;
-        var relPos = window.Player.position ? (window.Player.position() || 0) : 0;
+        var relPos = catchupStreamPosition(ctx);
         var nativeDur = window.Player.duration ? (window.Player.duration() || 0) : 0;
         var progDur = Math.max(0, (prog.stop || 0) - (prog.start || 0));
         var offsetInProg = Math.max(0, startAbs - prog.start);
@@ -2535,7 +2603,10 @@ var App = (function () {
         return {
             position: useVirtual ? (offsetInProg + relPos) : relPos,
             duration: useVirtual ? progDur : nativeDur,
-            nativeSeekable: !ctx.serverSeeked && nativeDur > 10000
+            /* Для M3U-архива всегда перематываем серверной временной меткой (?utc=… / index-…),
+               так как HLS-окно архива у многих провайдеров растёт или режется сервером. */
+            nativeSeekable: state.provider && state.provider.kind !== 'm3u' &&
+                !ctx.serverSeeked && nativeDur > 10000
         };
     }
 
@@ -2552,7 +2623,7 @@ var App = (function () {
            переоткрываем поток с нужной секунды (поддерживает переходы и в соседнюю передачу). */
         var baseAbs = ctx.pendingAbs !== undefined && ctx.pendingAbs !== null
             ? ctx.pendingAbs
-            : ((ctx.startAbs || ctx.prog.start) + (window.Player.position() || 0));
+            : ((ctx.startAbs || ctx.prog.start) + catchupStreamPosition(ctx));
         var nowTs = Date.now();
         var nextAbs = Math.max(ctx.prog.start, Math.min(nowTs - 5000, baseAbs + deltaMs));
         /* Если мотаем назад раньше начала текущей передачи, а в расписании есть предыдущая — переходим в неё */
@@ -2603,6 +2674,7 @@ var App = (function () {
         var changed = !ctx.prog || ctx.prog.start !== prog.start;
         ctx.prog = prog;
         ctx.startAbs = start;
+        ctx.playerBasePosition = null;
         if (start > prog.start + 2000) ctx.serverSeeked = true;
         var target = { start: start, stop: stop, title: prog.title, desc: prog.desc };
         var links = catchupLinks(channel, target, ctx);
@@ -2628,7 +2700,7 @@ var App = (function () {
         var vars = state.provider.catchupVariants(channel, target) || [];
         state.catchupCtx = {
             channel: channel, prog: prog, list: liveItems, now: now, startAbs: start,
-            schedule: schedule || null, varIdx: -1
+            schedule: schedule || null, varIdx: -1, playerBasePosition: null
         };
         if (!silent) {
             UI.openPlayer(channel.name,
@@ -2662,7 +2734,9 @@ var App = (function () {
         if (!ctx || !ctx.now || state.now !== ctx.now) { stopPlayer(); return; }
         var ch = ctx.channel;
         var prog = ctx.prog;
-        var played = window.Player.lastPosition ? window.Player.lastPosition() : 0;
+        var playedRaw = window.Player.lastPosition ? window.Player.lastPosition() : 0;
+        var played = (state.provider && state.provider.kind === 'm3u')
+            ? Math.max(0, playedRaw - (ctx.playerBasePosition || 0)) : playedRaw;
         var edge = (ctx.startAbs || prog.start) + played;
         var nowTs = Date.now();
 
@@ -3012,9 +3086,29 @@ var App = (function () {
         if (!base) return Promise.resolve(null);
         if (!manual && state.updateChecking) return state.updateChecking;
         if (manual) UI.toast(T('update.checking'));
-        var url = base + '/update.php?current=' + encodeURIComponent(window.ANDROZON.version) +
-            '&v=' + encodeURIComponent(window.ANDROZON.version);
-        var p = U.request(url, { type: 'json', timeout: 10000 }).then(function (res) {
+        var cur = encodeURIComponent(window.ANDROZON.version);
+        var isAndr = window.ANDROZON && window.ANDROZON.platform === 'android';
+        var fallbackUrl = base + '/update.php?current=' + cur + '&v=' + cur +
+            (isAndr ? '&platform=android' : '');
+
+        function fetchUpdateInfo() {
+            if (!isAndr) return U.request(fallbackUrl, { type: 'json', timeout: 10000 });
+            var apkUrl = base + '/apk/?current=' + cur + '&v=' + cur;
+            return U.request(apkUrl, { type: 'json', timeout: 8000 }).then(function (res) {
+                if (res && res.version) return res;
+                return U.request(fallbackUrl, { type: 'json', timeout: 8000 }).then(function (r2) {
+                    return (r2 && (r2.platform === 'android' || /\.apk(\?|$)/i.test(String(r2.url || ''))))
+                        ? r2 : res;
+                }, function () { return res; });
+            }, function () {
+                return U.request(fallbackUrl, { type: 'json', timeout: 8000 }).then(function (r2) {
+                    return (r2 && (r2.platform === 'android' || /\.apk(\?|$)/i.test(String(r2.url || ''))))
+                        ? r2 : { version: window.ANDROZON.version, url: '' };
+                });
+            });
+        }
+
+        var p = fetchUpdateInfo().then(function (res) {
             state.updateChecking = null;
             noteUpdate(res, manual);
             if (manual && (!res || !res.version ||
@@ -3053,11 +3147,20 @@ var App = (function () {
         return versionCompare(updateVersion(), window.ANDROZON.version) > 0;
     }
 
-    /* WGT не обновляется изнутри: открываем адрес сборки (или сайт поддержки). */
+    /* На Android скачиваем .apk с портала и запускаем обновление поверх без удаления;
+       на WGT открываем адрес сборки (или сайт поддержки). */
     function openUpdate() {
         var version = updateVersion();
         function manual() { UI.toast(T('update.manual', { v: version })); }
         var url = state.updateUrl || U.storageGet('updateUrl', '');
+        if (window.AndrozonNative && window.AndrozonNative.installUpdate &&
+            /^https?:\/\//i.test(url) &&
+            (/\.apk(\?|$)/i.test(url) || url.indexOf('/apk/') >= 0)) {
+            try {
+                window.AndrozonNative.installUpdate(url);
+                return;
+            } catch (eUpd) {}
+        }
         if (!url) {
             var site = (window.ANDROZON.support && window.ANDROZON.support.site) || '';
             if (site) url = /^https?:\/\//i.test(site) ? site : 'https://' + site;
@@ -3115,9 +3218,13 @@ var App = (function () {
         state.checking = false;
         resetData();
         UI.boot();
-        /* если навигация на index.html не сработает — через секунду
-           запускаем приложение внутри текущей страницы */
+        /* На Android перезагружаем страницу через MainActivity.reloadWebApp
+           (закрывает ExoPlayer и вызывает webView.loadUrl сохранённым профилем);
+           мягкий таймер подстраховывает браузер и тестовую среду. */
         var soft = setTimeout(function () { start(); }, 1200);
+        if (window.AndrozonNative && window.AndrozonNative.reloadApp) {
+            try { window.AndrozonNative.reloadApp(); return; } catch (e0) {}
+        }
         try {
             window.location.replace(window.location.pathname + window.location.search);
         } catch (e) {
@@ -3163,10 +3270,14 @@ var App = (function () {
                 window.Player.togglePause();
             }
             if (!document.hidden) {
-                /* Телевизор мог сутками висеть в фоне: каталог считаем
-                   устаревшим, вкладка видеотеки перечитает его при входе. */
+                /* Телевизор/телефон мог висеть в фоне, пока клиент менял плейлист
+                   на портале: сбрасываем TTL каталога и сразу опрашиваем портал. */
                 state.libAt.movies = 0;
                 state.libAt.series = 0;
+                if (state.pollTimer) {
+                    state.nextCheck = 0;
+                    checkConfig(false);
+                }
             }
         });
     }

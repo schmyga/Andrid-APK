@@ -95,9 +95,15 @@
         return !!B.playerSelectTrack(String(type), parseInt(index, 10) || 0);
     };
     av.setDisplayMethod = function (mode) { B.playerDisplayMethod(String(mode)); };
-    /* буферами и прямоугольником видео заведует ExoPlayer/PlayerView */
+    /* буферами и прямоугольником видео заведует ExoPlayer/PlayerView;
+       из PLAYER_BUFFER_FOR_PLAY узнаём live (3 с) или архив/VOD (2 с), чтобы
+       на архивных HLS без #EXT-X-ENDLIST стартовать с 0 мс, а не с live-края */
     av.setDisplayRect = function () {};
-    av.setBufferingParam = function () {};
+    av.setBufferingParam = function (param, unit, val) {
+        if (param === 'PLAYER_BUFFER_FOR_PLAY' && B.playerSetLive) {
+            try { B.playerSetLive((parseInt(val, 10) || 0) >= 3); } catch (e) {}
+        }
+    };
     av.setTimeoutForBuffering = function () {};
     av.setListener = function (l) { av.listener = l || null; };
     av.jumpForward = function () {};
@@ -178,6 +184,32 @@
         try {
             var P = window.Player;
             if (P && P.isActive() && !P.isPaused()) P.togglePause();
+        } catch (e) {}
+    };
+
+    /* События скачивания и установки APK-обновления из ApkUpdater.kt */
+    var lastUpdBucket = -1;
+    window.__azUpdateEvent = function (state, value) {
+        try {
+            if (!window.UI || !UI.toast) return;
+            if (state === 'progress') {
+                var pct = Math.max(0, Math.min(100, parseInt(value, 10) || 0));
+                var bucket = Math.floor(pct / 20);
+                if (pct === 0) lastUpdBucket = -1;
+                if (bucket !== lastUpdBucket || pct === 100) {
+                    lastUpdBucket = bucket;
+                    UI.toast(T('update.downloading', { p: pct }));
+                }
+            } else if (state === 'installing') {
+                lastUpdBucket = -1;
+                UI.toast(T('update.installing'));
+            } else if (state === 'permission') {
+                lastUpdBucket = -1;
+                UI.toast(T('update.permission'));
+            } else if (state === 'error') {
+                lastUpdBucket = -1;
+                UI.toast(T('update.failed'), true);
+            }
         } catch (e) {}
     };
 
@@ -555,9 +587,29 @@
         if (!st) return;
         var t = e.target;
 
+        /* закрытие всплывающих окон на телефоне касанием фона или подсказки «закрыть» */
+        if (t && t.closest) {
+            if (st.movieOpen && (t.id === 'ov-movie' || t.closest('#movie-hint'))) {
+                st.lastBackAt = 0; fireKey(10009); return;
+            }
+            if (st.detailOpen && !st.movieOpen && t.id === 'ov-detail') {
+                st.lastBackAt = 0; fireKey(10009); return;
+            }
+            if (st.catsOpen && (t.id === 'ov-cats' || t.closest('#ov-cats-close'))) {
+                st.lastBackAt = 0; fireKey(10009); return;
+            }
+            if (st.searchOpen && (t.id === 'ov-search' || t.closest('#search-close'))) {
+                st.lastBackAt = 0; fireKey(10009); return;
+            }
+            if (st.epgOpen && (t.id === 'ov-epg' || t.closest('#epg-close'))) {
+                st.lastBackAt = 0; fireKey(10009); return;
+            }
+        }
+
         /* строка канала / плитка фильма (и результат поиска) в списке,
            в том числе в списке поверх видео */
-        var node = t && t.closest ? t.closest('#items [data-i]') : null;
+        var node = (!st.movieOpen && !st.detailOpen && !st.catsOpen && !st.searchOpen && !st.epgOpen &&
+            t && t.closest) ? t.closest('#items [data-i]') : null;
         if (node) {
             var idx = parseInt(node.getAttribute('data-i'), 10);
             var n = (st.view && st.view.length) || 0;
@@ -572,22 +624,30 @@
             }
             return;
         }
-        /* категория в левой колонке: перейти к ней, фокус — в список */
-        node = t && t.closest ? t.closest('#cat-list [data-i]') : null;
+        /* категория в левой колонке: «Категории» и «Поиск» открывают окно по OK (13),
+           остальные строки переключают список и переводят фокус вправо (39) */
+        node = (!st.movieOpen && !st.detailOpen && !st.catsOpen && !st.searchOpen && !st.epgOpen &&
+            t && t.closest) ? t.closest('#cat-list [data-i]') : null;
         if (node) {
             var ci = parseInt(node.getAttribute('data-i'), 10);
             if (!isNaN(ci)) {
                 st.zone = 'cats';
                 var d = ci - (st.catIdx || 0);
                 for (var k = 0; k < Math.abs(d); k++) fireKey(d > 0 ? 40 : 38);
-                fireKey(39);
+                var picked = st.cats && st.cats[ci];
+                var pid = picked ? picked.id : '';
+                fireKey((pid === '__cats' || pid === '__search') ? 13 : 39);
             }
             return;
         }
         /* прочие вертикальные списки (программа, сезоны, настройки) */
-        if (t && t.closest) {
+        if (t && t.closest && !st.movieOpen && !st.catsOpen && !st.searchOpen) {
             for (var p = 0; p < LIST_PAIRS.length; p++) {
-                var arr = st[LIST_PAIRS[p][0]];
+                var pairKey = LIST_PAIRS[p][0];
+                if (pairKey === 'epgFocusables' && !st.epgOpen) continue;
+                if (pairKey === 'detailRows' && !st.detailOpen) continue;
+                if (pairKey === 'settingsRows' && st.screen !== 'settings') continue;
+                var arr = st[pairKey];
                 if (!arr || !arr.length) continue;
                 var pos = -1;
                 for (var a = 0; a < arr.length; a++) {
@@ -618,7 +678,8 @@
             }
         }
         /* во время просмотра (видео без списка): касание = OK — список каналов */
-        if (!st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen) return;
+        if (!st.playerOpen || st.browseOver || st.supportOpen || st.pauseOpen || st.exitOpen ||
+            st.epgOpen || st.detailOpen || st.movieOpen || st.catsOpen || st.searchOpen) return;
         if (t && t.closest && t.closest('button, a, input, .tile, .item, .sitem, .key, .langbtn, .exit-btn, .tab, .row, #az-wheel')) return;
         fireKey(13);
     }, false);

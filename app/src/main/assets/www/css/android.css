@@ -150,3 +150,17 @@ body.az-touch #scr-browse #info .iposter, body.az-touch #scr-browse #info .ititl
     font-variant-numeric: tabular-nums; cursor: pointer;
 }
 .az-seekbtns button:active { background: rgba(74,64,52,.95); border-color: #e8b54a; }
+
+/* На телефоне список серий и плитки категорий прокручиваются пальцем */
+body.az-touch .detail-body,
+body.az-touch .cats-grid {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+body.az-touch .cattile,
+body.az-touch .ep,
+body.az-touch #ov-cats-close,
+body.az-touch #search-close,
+body.az-touch #epg-close {
+    cursor: pointer;
+}
