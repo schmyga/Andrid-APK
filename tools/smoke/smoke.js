@@ -659,12 +659,13 @@ function check(name, cond, extra) {
     W.App.restart();
     check('смена плейлиста вызывает чистую перезагрузку AndrozonNative.reloadApp()', calls.slice(mark3).some((c) => c[0] === 'reloadApp'));
 
-    // --- проверка кнопок «Обновить приложение» и «Журнал диагностики» в Настройках ---
+    // --- проверка Настроек: диагностика визуально скрыта, вызов по коду 55555 и 5× MAC ---
     W.UI.openSettings();
     const sRows = Array.from(document.querySelectorAll('#settings-list .sitem'));
     const updRow = sRows.find((r) => /Обновить приложение|App aktualisieren|Update app/.test(r.textContent));
     const diagRow = sRows.find((r) => /Журнал диагностики|Diagnoseprotokoll|Diagnostic log/.test(r.textContent));
-    check('в Настройках есть пункт «Журнал диагностики» с пометкой дампа сбоя', !!diagRow && /дамп|Dump|dump/i.test(diagRow.textContent), diagRow && diagRow.textContent);
+    check('в Настройках визуально убран пункт «Журнал диагностики»', !diagRow, diagRow && diagRow.textContent);
+    check('в Настройках убрана нижняя техническая плашка кодеков звука (#az-diag-player)', !document.getElementById('az-diag-player'));
     const markUpdClick = calls.length;
     if (updRow) updRow.click();
     const afterUpdClick = calls.slice(markUpdClick);
@@ -684,10 +685,23 @@ function check(name, cond, extra) {
     const fallbackCalls = calls.slice(markFallbackUpd);
     check('при пустом url openUpdate качает https://iptv.androzon.de/apk/?download=1', fallbackCalls.some((c) => c[0] === 'installUpdate' && c[1] === 'https://iptv.androzon.de/apk/?download=1'), JSON.stringify(fallbackCalls));
 
-    const markDiagClick = calls.length;
-    if (diagRow) diagRow.click();
-    const afterDiagClick = calls.slice(markDiagClick);
-    check('клик по «Журнал диагностики» вызывает exportDiagnostics(portal) ровно 1 раз', afterDiagClick.length === 1 && afterDiagClick[0][0] === 'exportDiagnostics' && afterDiagClick[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterDiagClick));
+    // неполный код 5554 не должен вызывать журнал диагностики
+    const markDiagPin = calls.length;
+    W.__azKey(53); W.__azKey(53); W.__azKey(53); W.__azKey(52);
+    check('неполный/неверный код (5554) не вызывает exportDiagnostics', !calls.slice(markDiagPin).some((c) => c[0] === 'exportDiagnostics'));
+
+    // секретная комбинация 55555 в Настройках открывает/выгружает журнал диагностики
+    const markDiag55555 = calls.length;
+    for (let k = 0; k < 5; k++) W.__azKey(53);
+    const afterDiag55555 = calls.slice(markDiag55555).filter((c) => c[0] === 'exportDiagnostics');
+    check('набор секретного кода 55555 в Настройках вызывает exportDiagnostics(portal) ровно 1 раз', afterDiag55555.length === 1 && afterDiag55555[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterDiag55555));
+
+    // резервный вызов для пультов без цифр (Fire TV Stick) / телефонов: 5 нажатий по строке MAC
+    const macRow = document.querySelector('#settings-list .sitem[data-action="mac"]');
+    const markMac5 = calls.length;
+    for (let k = 0; k < 5; k++) { if (macRow) macRow.click(); }
+    const afterMac5 = calls.slice(markMac5).filter((c) => c[0] === 'exportDiagnostics');
+    check('5 нажатий по строке MAC в Настройках также вызывает exportDiagnostics (резерв без цифровых кнопок)', afterMac5.length === 1 && afterMac5[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterMac5));
 
     W.__azDiagEvent('ok_json', JSON.stringify({
       fileName: 'AndrozonTV-log-test.txt',

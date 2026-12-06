@@ -1560,69 +1560,8 @@
         parts.push('ID: ' + (id ? 'ID-' + id : '—'));
         if (sdk || model) parts.push('Android ' + sdk + (model ? ' · ' + model : ''));
         d.textContent = parts.join('    ·    ');
-        paintPlayerDiag(d);
-    }
-
-    /* Строка о декодерах: есть ли FFmpeg-модуль, какие звуковые форматы он
-       декодирует программно и какие есть аппаратно (MediaCodec). По ней видно,
-       почему на конкретном устройстве нет звука у AC3/MP2. */
-    function paintPlayerDiag(after) {
-        var list = document.getElementById('settings-list');
-        if (!list || !list.parentNode || !B.playerDiagnostics) return;
-        var d = document.getElementById('az-diag-player');
-        if (!d) {
-            d = document.createElement('div');
-            d.id = 'az-diag-player';
-            d.className = 'az-diag';
-            if (after && after.parentNode === list.parentNode) list.parentNode.insertBefore(d, after.nextSibling);
-            else list.parentNode.insertBefore(d, list.nextSibling);
-        }
-        var j = null;
-        try { j = jparse(B.playerDiagnostics(), null); } catch (e) {}
-        if (!j) { d.textContent = ''; return; }
-        var parts = [];
-        parts.push('FFmpeg: ' + (j.ffmpeg ? ('✓ ' + (j.ffmpegVersion || '')) : '✗'));
-        var dec = j.ffmpegDecoders || {};
-        var sw = [], i, names = ['ac3', 'eac3', 'mp2', 'dca', 'aac', 'truehd', 'flac'];
-        var shown = ['AC3', 'EAC3', 'MP2', 'DTS', 'AAC', 'TrueHD', 'FLAC'];
-        for (i = 0; i < names.length; i++) {
-            var okSw = names[i] === 'mp2' ? !!(dec.mp2 || dec.mp3) : !!dec[names[i]];
-            sw.push(shown[i] + (okSw ? '✓' : '✗'));
-        }
-        parts.push('звук sw: ' + sw.join(' '));
-        var mc = j.mediaCodec || {};
-        var hw = [], keys = [['audio/ac3', 'AC3'], ['audio/eac3', 'EAC3'], ['audio/mpeg-L2', 'MP2'], ['audio/vnd.dts', 'DTS'], ['audio/mp4a-latm', 'AAC']];
-        for (i = 0; i < keys.length; i++) {
-            var list2 = mc[keys[i][0]];
-            hw.push(keys[i][1] + ((list2 && list2.length) ? '✓' : '✗'));
-        }
-        parts.push('звук hw: ' + hw.join(' '));
-        if (j.audioPolicy) parts.push('порядок: ' + (j.audioPolicy === 'ffmpeg-first' ? 'сначала FFmpeg, потом MediaCodec' : 'сначала MediaCodec (ТВ), FFmpeg запасной'));
-        var ai = j.audioInfo || {};
-        if (ai.mime) {
-            var meta = (ai.codec || ai.mime) + (ai.channels ? ' ' + ai.channels + 'ch' : '') + (ai.sampleRate ? ' ' + Math.round(ai.sampleRate / 1000) + 'k' : '');
-            parts.push('сейчас: ' + meta + (ai.renderer ? ' · ' + (ai.renderer === 'ffmpeg' ? 'FFmpeg' : (ai.decoder || 'MediaCodec')) : (ai.decoder ? ' · ' + ai.decoder : '')) + (j.audioAdvancing ? ' ✓' : '') + (ai.selected === false ? ' · нет декодера' : ''));
-        } else if (ai.videoTracks > 0) {
-            parts.push('сейчас: видео без звуковой дорожки');
-        }
-        if (j.audioWatchdog) parts.push('сторож звука: ' + j.audioWatchdog);
-        /* что ExoPlayer видит в потоке: MIME/каналы/частота каждой дорожки и поддержал ли её рендерер */
-        var trs = (ai && ai.tracks) || [];
-        if (trs.length && !(trs.length === 1 && trs[0].support === 'handled')) {
-            var SHORT = { 'audio/aac': 'AAC', 'audio/mp4a-latm': 'AAC-LATM', 'audio/ac3': 'AC3', 'audio/eac3': 'EAC3', 'audio/mpeg': 'MP3', 'audio/mpeg-L1': 'MP1', 'audio/mpeg-L2': 'MP2', 'audio/vnd.dts': 'DTS', 'audio/vnd.dts.hd': 'DTS-HD', 'audio/truehd': 'TrueHD', 'audio/flac': 'FLAC', 'audio/opus': 'Opus', 'audio/vorbis': 'Vorbis' };
-            var SUP = { handled: '✓', 'unsupported-type': '✗ тип', 'unsupported-subtype': '✗ кодек', 'unsupported-drm': '✗ drm', 'exceeds-capabilities': '✗ выше возможностей' };
-            var tl = [];
-            for (i = 0; i < trs.length; i++) {
-                var tr = trs[i];
-                tl.push((SHORT[tr.mime] || tr.mime || '?') + (tr.channels ? ' ' + tr.channels + 'ch' : '') + (tr.sampleRate ? ' ' + Math.round(tr.sampleRate / 1000) + 'k' : '') + ' ' + (SUP[tr.support] || tr.support || '?') + (tr.selected ? ' ●' : ''));
-            }
-            parts.push('дорожки: ' + tl.join(' · '));
-        }
-        if (j.lastError) parts.push('ошибка: ' + String(j.lastError).substring(0, 80));
-        if (window.AZDiag && window.AZDiag.hasLastFreeze()) {
-            parts.push('⚠ ' + pick(DIAG_TEXT).hasFreeze);
-        }
-        d.textContent = parts.join('    ·    ');
+        var oldPlayerDiag = document.getElementById('az-diag-player');
+        if (oldPlayerDiag && oldPlayerDiag.parentNode) oldPlayerDiag.parentNode.removeChild(oldPlayerDiag);
     }
 
     /* UI (js/ui.js) появляется позже этого файла — перехватываем после загрузки */

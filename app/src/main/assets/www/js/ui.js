@@ -3403,41 +3403,42 @@ var UI = (function () {
         if (app().checkUpdate) app().checkUpdate(false);
     }
 
+    var diagSecretBuf = '';
+    var diagSecretTimer = null;
+    var diagMacTaps = 0;
+    var diagMacTimer = null;
+
+    function resetDiagSecret() {
+        diagSecretBuf = '';
+        diagMacTaps = 0;
+        if (diagSecretTimer) { clearTimeout(diagSecretTimer); diagSecretTimer = null; }
+        if (diagMacTimer) { clearTimeout(diagMacTimer); diagMacTimer = null; }
+    }
+
     function settingsItems() {
         var newer = app().hasUpdate ? app().hasUpdate() : false;
         var latest = app().updateVersion ? app().updateVersion() : '';
         var build = T('settings.build', { v: window.ANDROZON.version });
         if (newer && latest) build += '  →  ' + latest;
         var st = actStatus();
-        var list = [
+        return [
             { k: T('settings.language'), v: window.I18N.name(), action: 'lang' },
             {
                 k: S.macKind === 'mac' ? T('settings.mac') : 'ID',
                 v: S.mac || T('wait.macUnavailable'),
-                action: null
+                action: 'mac'
             },
             { k: T('settings.refresh'), v: '', btn: T('settings.refreshBtn'), action: 'refresh' },
             {
                 k: T('settings.updateCheck'), v: build, action: 'update', upd: newer,
                 btn: newer ? T('settings.updateBtn') : T('settings.checkBtn')
+            },
+            {
+                k: T('wait.actTitle'),
+                v: st.activated ? T('wait.actOk') : st.until,
+                act: true
             }
         ];
-        if (window.AZDiag && window.AZDiag.exportLogs) {
-            var crash = window.AZDiag.hasLastFreeze && window.AZDiag.hasLastFreeze();
-            list.push({
-                k: T('settings.diagLog'),
-                v: crash ? T('settings.diagCrash') : T('settings.diagHint'),
-                btn: T('settings.diagBtn'),
-                upd: crash,
-                action: 'diag'
-            });
-        }
-        list.push({
-            k: T('wait.actTitle'),
-            v: st.activated ? T('wait.actOk') : st.until,
-            act: true
-        });
-        return list;
     }
 
     function renderSettings() {
@@ -3480,11 +3481,17 @@ var UI = (function () {
 
     function focusSettings(i) {
         if (!S.settingsRows.length) return;
-        S.settingsIdx = Math.max(0, Math.min(S.settingsRows.length - 1, i));
+        var next = Math.max(0, Math.min(S.settingsRows.length - 1, i));
+        if (next !== S.settingsIdx) {
+            diagMacTaps = 0;
+            if (diagMacTimer) { clearTimeout(diagMacTimer); diagMacTimer = null; }
+        }
+        S.settingsIdx = next;
         focusOn(S.settingsRows[S.settingsIdx], qs('#settings-list'));
     }
 
     function closeSettings() {
+        resetDiagSecret();
         if (S.prevScreen === 'wait') showWait();
         else { showScreen('browse'); focusZone(); }
     }
@@ -3494,6 +3501,17 @@ var UI = (function () {
         var item = items[S.settingsIdx];
         var act = item && item.action;
         if (act === 'lang') { app().setLang(window.I18N.cycle(1)); return; }
+        if (act === 'mac') {
+            if (diagMacTimer) clearTimeout(diagMacTimer);
+            diagMacTaps++;
+            if (diagMacTaps >= 5) {
+                resetDiagSecret();
+                if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+                return;
+            }
+            diagMacTimer = setTimeout(function () { diagMacTaps = 0; diagMacTimer = null; }, 2500);
+            return;
+        }
         if (act === 'refresh') { app().restart(); return; }
         if (act === 'update') {
             if (app().hasUpdate && app().hasUpdate() && app().openUpdate) {
@@ -3505,13 +3523,24 @@ var UI = (function () {
             }
             return;
         }
-        if (act === 'diag') {
-            if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
-            return;
-        }
     }
 
     function settingsKey(code) {
+        var digit = -1;
+        if (code >= 48 && code <= 57) digit = code - 48;
+        else if (code >= 96 && code <= 105) digit = code - 96;
+        if (digit >= 0) {
+            if (diagSecretTimer) clearTimeout(diagSecretTimer);
+            diagSecretBuf = (diagSecretBuf + String(digit)).slice(-5);
+            if (diagSecretBuf === '55555') {
+                resetDiagSecret();
+                if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+                return true;
+            }
+            diagSecretTimer = setTimeout(function () { diagSecretBuf = ''; diagSecretTimer = null; }, 4000);
+            return true;
+        }
+        diagSecretBuf = '';
         if (code === K.BACK || code === K.TOOLS || code === K.BLUE) { closeSettings(); return true; }
         if (code === K.UP) { focusSettings(S.settingsIdx - 1); return true; }
         if (code === K.DOWN) { focusSettings(S.settingsIdx + 1); return true; }

@@ -62,7 +62,7 @@ class FlightRecorder(context: Context) {
     private val prevFile: File = File(logDir, "session-prev.log")
     private val freezeFile: File = File(logDir, "last-freeze.log")
 
-    private val queue = LinkedBlockingQueue<String>(4096)
+    private val queue = LinkedBlockingQueue<String>(1024)
     private val writeLock = Any()
     private val exporting = AtomicBoolean(false)
     @Volatile private var running = true
@@ -152,7 +152,13 @@ class FlightRecorder(context: Context) {
                 val reportBytes = reportText.toByteArray(Charsets.UTF_8)
 
                 // 1. Внутренний файл для FileProvider («Поделиться» на телефоне)
+                //    Старые временные выгрузки в кэше сразу удаляем, чтобы не копились.
                 val shareDir = File(activity.cacheDir, "updates").apply { mkdirs() }
+                try {
+                    shareDir.listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.startsWith("AndrozonTV-log-")) f.delete()
+                    }
+                } catch (_: Throwable) {}
                 val shareFile = File(shareDir, fileName)
                 shareFile.writeBytes(reportBytes)
                 lastShareFile = shareFile
@@ -231,6 +237,8 @@ class FlightRecorder(context: Context) {
             }
             httpSocket = null
             httpPort = 0
+            servedBytes = ByteArray(0)
+            servedTextPreview = ""
         }
     }
 
@@ -469,6 +477,9 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
                     currentFile.copyTo(prevFile, overwrite = true)
                     currentFile.delete()
                 }
+                if (prevFile.isFile && prevFile.length() > MAX_PREV_BYTES) {
+                    trimLogFile(prevFile, MAX_PREV_BYTES)
+                }
             }
         } catch (_: Throwable) {
         }
@@ -496,9 +507,19 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
         Thread({
             var writer: BufferedWriter? = null
             var bytesWritten = try { currentFile.length() } catch (_: Throwable) { 0L }
+            var lastFlushElapsed = 0L
             try {
                 while (running || queue.isNotEmpty()) {
-                    val line = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                    val line = queue.poll(1000, TimeUnit.MILLISECONDS)
+                    if (line == null) {
+                        if (writer != null && lastFlushElapsed > 0L) {
+                            synchronized(writeLock) {
+                                try { writer?.flush() } catch (_: Throwable) {}
+                                lastFlushElapsed = 0L
+                            }
+                        }
+                        continue
+                    }
                     synchronized(writeLock) {
                         if (bytesWritten > MAX_SESSION_BYTES) {
                             try { writer?.close() } catch (_: Throwable) {}
@@ -514,8 +535,12 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
                         }
                         writer!!.write(line)
                         writer!!.newLine()
-                        writer!!.flush()
                         bytesWritten += line.length + 1
+                        val now = SystemClock.elapsedRealtime()
+                        if (queue.isEmpty() || now - lastFlushElapsed >= 2_000L) {
+                            writer!!.flush()
+                            lastFlushElapsed = now
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -532,6 +557,10 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
         Thread({
             while (running) {
                 try {
+                    if (!inForeground) {
+                        Thread.sleep(WATCHDOG_POLL_MS)
+                        continue
+                    }
                     val now = SystemClock.elapsedRealtime()
                     if (pingSentElapsed <= pongElapsed) {
                         pingSentElapsed = now
@@ -619,8 +648,8 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
             }
             if (alsoFreezeFile) {
                 try {
-                    if (freezeFile.isFile && freezeFile.length() > 256 * 1024) {
-                        trimLogFile(freezeFile, 128 * 1024)
+                    if (freezeFile.isFile && freezeFile.length() > MAX_FREEZE_BYTES) {
+                        trimLogFile(freezeFile, MAX_FREEZE_BYTES / 2)
                     }
                     FileOutputStream(freezeFile, true).use { fos ->
                         val header = "\n=== " + synchronized(fullDateFmt) { fullDateFmt.format(Date()) } + " ===\n"
@@ -638,22 +667,63 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
             val len = file.length()
             if (len <= keepBytes) return
             val all = file.readBytes()
-            val headSize = minOf(16 * 1024, all.size / 4)
-            val tailStart = (all.size - (keepBytes - headSize)).coerceAtLeast(headSize)
+            val headSize = minOf(4 * 1024, all.size / 4)
+            var tailStart = (all.size - (keepBytes - headSize)).coerceAtLeast(headSize)
+            while (tailStart < all.size && all[tailStart] != '\n'.code.toByte()) tailStart++
+            if (tailStart < all.size) tailStart++
             FileOutputStream(file, false).use { out ->
                 out.write(all, 0, headSize)
-                out.write("\n... [ранние строки сокращены, сохранено начало и хвост сеанса] ...\n".toByteArray(Charsets.UTF_8))
+                out.write("\n... [ранние строки сокращены, скользящее окно ~5 мин] ...\n".toByteArray(Charsets.UTF_8))
                 out.write(all, tailStart, all.size - tailStart)
             }
         } catch (_: Throwable) {
         }
     }
 
+    /** Оставляет шапку старта сеанса (первые 8 с) + скользящее окно последних [ROLLING_WINDOW_MS]. */
+    private fun filterRollingWindow(raw: String): String {
+        val nowRelMs = SystemClock.elapsedRealtime() - startElapsed
+        if (nowRelMs <= ROLLING_WINDOW_MS + 10_000L) return raw
+        val cutoffMs = nowRelMs - ROLLING_WINDOW_MS
+        val lines = raw.lineSequence().toList()
+        val out = StringBuilder(raw.length.coerceAtMost(KEEP_SESSION_BYTES + 8192))
+        var skipped = 0
+        var keepingBlock = true
+        for (line in lines) {
+            val relMs = parseLineRelMs(line)
+            if (relMs != null) {
+                keepingBlock = relMs <= 8_000L || relMs >= cutoffMs
+                if (!keepingBlock) {
+                    skipped++
+                    continue
+                }
+                if (skipped > 0) {
+                    out.append("... [пропущено ").append(skipped)
+                        .append(" старых строк старше 5 мин] ...\n")
+                    skipped = 0
+                }
+            } else if (!keepingBlock) {
+                continue
+            }
+            out.append(line).append('\n')
+        }
+        return out.toString().trimEnd()
+    }
+
+    private fun parseLineRelMs(line: String): Long? {
+        val open = line.indexOf("(+")
+        if (open < 0 || open > 24) return null
+        val close = line.indexOf("s)", open + 2)
+        if (close < 0 || close - open > 16) return null
+        val sec = line.substring(open + 2, close).toDoubleOrNull() ?: return null
+        return (sec * 1000.0).toLong()
+    }
+
     private fun buildFullReport(deviceId: String, isTv: Boolean): String {
-        val sb = StringBuilder(128 * 1024)
+        val sb = StringBuilder(96 * 1024)
         val nowStr = synchronized(fullDateFmt) { fullDateFmt.format(Date()) }
         sb.appendLine("============================================================")
-        sb.appendLine("AndrozonTV Diagnostic Flight Log")
+        sb.appendLine("AndrozonTV Diagnostic Flight Log (rolling ~5 min)")
         sb.appendLine("Exported:   $nowStr")
         sb.appendLine("Version:    ${BuildConfig.WEB_VERSION} (${BuildConfig.VERSION_CODE})")
         sb.appendLine("Device:     ${Build.MANUFACTURER} ${Build.MODEL} (${Build.PRODUCT}) isTv=$isTv")
@@ -669,13 +739,13 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
 
         if (freezeFile.isFile && freezeFile.length() > 0L) {
             sb.appendLine(">>> ПОСЛЕДНИЕ ЗАВИСАНИЯ / СБОИ (last-freeze.log) <<<")
-            sb.appendLine(readTailText(freezeFile, 256 * 1024))
+            sb.appendLine(readTailText(freezeFile, MAX_FREEZE_BYTES))
             sb.appendLine()
         }
 
-        sb.appendLine(">>> ТЕКУЩИЙ СЕАНС (session-current.log) <<<")
+        sb.appendLine(">>> ТЕКУЩИЙ СЕАНС — ПОСЛЕДНИЕ 5 МИНУТ (session-current.log) <<<")
         if (currentFile.isFile && currentFile.length() > 0L) {
-            sb.appendLine(readTailText(currentFile, 900 * 1024))
+            sb.appendLine(filterRollingWindow(readTailText(currentFile, MAX_SESSION_BYTES.toInt())))
         } else {
             sb.appendLine("(пусто)")
         }
@@ -683,7 +753,7 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
 
         if (prevFile.isFile && prevFile.length() > 0L) {
             sb.appendLine(">>> ПРЕДЫДУЩИЙ СЕАНС ДО ПЕРЕЗАПУСКА (session-prev.log) <<<")
-            sb.appendLine(readTailText(prevFile, 600 * 1024))
+            sb.appendLine(readTailText(prevFile, MAX_PREV_BYTES))
             sb.appendLine()
         }
         return sb.toString()
@@ -825,9 +895,12 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
 
     companion object {
         private const val TAG = "AndrozonTV"
-        private const val MAX_SESSION_BYTES = 1_800_000L
-        private const val KEEP_SESSION_BYTES = 1_200_000
-        private const val WATCHDOG_POLL_MS = 2_000L
+        private const val ROLLING_WINDOW_MS = 5 * 60_000L
+        private const val MAX_SESSION_BYTES = 200_000L
+        private const val KEEP_SESSION_BYTES = 128_000
+        private const val MAX_PREV_BYTES = 128_000
+        private const val MAX_FREEZE_BYTES = 96_000
+        private const val WATCHDOG_POLL_MS = 3_000L
         private const val MAIN_FREEZE_MS = 3_500L
         private const val JS_FREEZE_MS = 6_000L
 
