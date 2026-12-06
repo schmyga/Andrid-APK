@@ -342,6 +342,18 @@ function check(name, cond, extra) {
     W.UI.osdShow();
     const badges = Array.from(document.querySelectorAll('#p-badges .p-badge')).map((b) => b.textContent).join(' | ');
     check('значок «Формат: AC3 5.1 · FFmpeg» в панели', /AC3 5\.1 · FFmpeg/.test(badges), badges);
+
+    // кнопка «три полоски» (KEYCODE_MENU -> K.TOOLS = 10135) прямо при просмотре канала открывает архив (не Настройки)
+    const origLiveCh = W.App.liveChannel;
+    W.App.liveChannel = () => ({ id: 'c1', name: 'Канал 1' });
+    S3.playerOpen = true; S3.browseOver = false; S3.epgOpen = false; S3.screen = 'browse';
+    W.__azKey(10135); await sleep(20);
+    check('кнопка «три полоски» (TOOLS) при просмотре канала открывает архив (не останавливает плеер и не уходит в Настройки)',
+      S3.epgOpen === true && S3.playerOpen === true && S3.screen !== 'settings', S3.screen + '/epg=' + S3.epgOpen);
+    W.__azKey(10135); await sleep(20);
+    check('повторное нажатие «три полоски» (TOOLS) закрывает архив обратно к просмотру канала',
+      S3.epgOpen === false && S3.playerOpen === true, S3.screen + '/epg=' + S3.epgOpen);
+    W.App.liveChannel = origLiveCh;
   }
 
   // --- перемотка пальцем по полосе ---

@@ -3347,6 +3347,14 @@ var UI = (function () {
         if (S.supportOpen) return supportKey(code);
         if (code === K.BACK) { app().stopPlayer(); return true; }
         if (code >= 48 && code <= 57) { playerNumericKey(code); return true; }
+        /* Кнопка «три полоски» (MENU / TOOLS) при просмотре телеканала (в эфире или архиве)
+           вызывает программу передач и архив текущего канала, не останавливая воспроизведение. */
+        if (code === K.TOOLS && (mediaLive() || (S.playerMedia && S.playerMedia.catchup) || window.Player.isLive())) {
+            var ch = app().liveChannel ? app().liveChannel() : null;
+            if (ch) openEpg(ch);
+            else toast(T('epg.noArchive'), true, true);
+            return true;
+        }
         if (code === K.BLUE || code === K.TOOLS) {
             app().stopPlayer();
             openSettings();

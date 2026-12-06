@@ -453,8 +453,11 @@
         logModalEl.appendChild(panel);
         logModalEl.className = 'show';
         logModalOpen = true;
+        logModalOpenedAt = Date.now();
         focusLogModalBtn(0);
     }
+
+    var logModalOpenedAt = 0;
 
     document.addEventListener('keydown', function (ev) {
         if (!logModalOpen) return;
@@ -492,6 +495,8 @@
         if (c === 13) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
+            /* Защита от лишнего 6-го нажатия OK при быстром наборе 5×OK на пульте */
+            if (Date.now() - logModalOpenedAt < 650) return;
             var b = logModalBtns[logModalBtnIdx];
             if (b && b.run) b.run();
         }
