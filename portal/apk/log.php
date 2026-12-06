@@ -57,6 +57,14 @@ $stamp = gmdate('Ymd-His');
 $fileName = sprintf('%s-%s%s-%s.txt', $stamp, $dev, $ver !== '' ? ('-v' . $ver) : '', $shortId);
 $target = $logDir . '/' . $fileName;
 
+// Удаляем предыдущие логи этого же устройства, чтобы оставался только последний
+if ($dev !== 'dev') {
+    $prevDevLogs = glob($logDir . '/*-' . $dev . '*.txt') ?: [];
+    foreach ($prevDevLogs as $oldDevFile) {
+        @unlink($oldDevFile);
+    }
+}
+
 if (@file_put_contents($target, $raw) === false) {
     http_response_code(500);
     echo json_encode(['ok' => false, 'error' => 'write_failed']);

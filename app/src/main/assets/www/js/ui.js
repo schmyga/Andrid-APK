@@ -1468,6 +1468,13 @@ var UI = (function () {
     }
 
     function browseKey(code) {
+        /* В списке каналов (включая список поверх эфира) кнопка «три полоски» (MENU / TOOLS)
+           открывает программу и архив выбранного канала, а не выбрасывает в Настройки. */
+        if (code === K.TOOLS && S.tab === 'live') {
+            var ch = currentItem();
+            if (ch) openEpg(ch);
+            return true;
+        }
         /* Список каналов поверх видео: BACK возвращает к просмотру,
            остальные клавиши работают как в обычном браузере. */
         if (S.browseOver) {
@@ -2432,7 +2439,7 @@ var UI = (function () {
     }
 
     function epgKey(code) {
-        if (code === K.BACK) { closeEpg(); return true; }
+        if (code === K.BACK || code === K.TOOLS) { closeEpg(); return true; }
         if (code === K.CHUP || code === K.LEFT) { epgJumpDay(-1); return true; }
         if (code === K.CHDN || code === K.RIGHT) { epgJumpDay(1); return true; }
         if (code === K.UP) {

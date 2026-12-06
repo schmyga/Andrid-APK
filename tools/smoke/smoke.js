@@ -202,7 +202,7 @@ function check(name, cond, extra) {
   await sleep(50);
   check('синяя кнопка открывает настройки', S.screen === 'settings', S.screen);
   const diag = document.getElementById('az-diag');
-  check('диагностика в настройках', !!diag && /AA:BB:CC:DD:EE:FF/.test(diag.textContent) && /ID-0123456789ABCDEF/.test(diag.textContent), diag && diag.textContent);
+  check('техническая строка #az-diag под настройками полностью убрана', !diag, diag && diag.textContent);
   const rows = Array.from(document.querySelectorAll('#settings-list .sitem')).map((r) => r.querySelector('.k').textContent + ' = ' + (r.querySelector('.vt') || {}).textContent);
   check('в настройках строка MAC показывает адрес', rows.some((t) => /MAC/.test(t) && /AA:BB:CC:DD:EE:FF/.test(t)), JSON.stringify(rows));
   W.__azKey(10009); // BACK
@@ -307,6 +307,18 @@ function check(name, cond, extra) {
     check('касание инфо-панели справа → программа/архив (S.epgOpen)', S.epgOpen === true, S.epgOpen);
     S.lastBackAt = 0;
     W.__azKey(10009); await sleep(30);
+
+    // кнопка «три полоски» (KEYCODE_MENU -> K.TOOLS = 10135) в списке каналов открывает архив, а не настройки
+    S.epgOpen = false; S.screen = 'browse'; S.tab = 'live'; S.zone = 'items'; S.browseOver = false;
+    W.__azKey(10135); await sleep(20);
+    check('кнопка «три полоски» (TOOLS) в списке каналов открывает архив (не Настройки)', S.epgOpen === true && S.screen === 'browse', S.screen + '/' + S.epgOpen);
+    W.__azKey(10135); await sleep(20);
+    check('повторное нажатие «три полоски» (TOOLS) закрывает архив обратно в список каналов', S.epgOpen === false && S.screen === 'browse', S.screen + '/' + S.epgOpen);
+    S.browseOver = true;
+    W.__azKey(10135); await sleep(20);
+    check('кнопка «три полоски» (TOOLS) в списке каналов поверх эфира (browseOver) тоже открывает архив', S.epgOpen === true && S.screen === 'browse', S.screen + '/' + S.epgOpen);
+    W.__azKey(10009); await sleep(20);
+    S.browseOver = false;
   }
 
   // --- телефон: подсказки жестов, кнопки ±30, значок формата звука ---

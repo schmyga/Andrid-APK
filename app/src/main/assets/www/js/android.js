@@ -1538,30 +1538,13 @@
         extra.textContent = hasMac ? (ADDR.id ? t.alsoId.replace('{id}', ADDR.id) : '') : t.noMac;
     }
 
-    /* Диагностика под списком настроек: откуда взят MAC, ID, версия Android, модель.
-       Тот же смысл, что «ID и диагностика MAC» на Tizen: понять, почему на конкретном
-       устройстве MAC не отдаётся. */
+    /* Нижние технические плашки под списком настроек (#az-diag / #az-diag-player)
+       полностью убраны из видимого интерфейса: вся сводка идёт только в скрытый лог. */
     function paintDiag() {
-        var list = document.getElementById('settings-list');
-        if (!list || !list.parentNode) return;
-        var d = document.getElementById('az-diag');
-        if (!d) {
-            d = document.createElement('div');
-            d.id = 'az-diag';
-            d.className = 'az-diag';
-            list.parentNode.insertBefore(d, list.nextSibling);
-        }
-        var parts = [];
-        var mac = '', src = '', id = '', sdk = '', model = '';
-        try { mac = B.getMac() || ''; src = B.macSource() || ''; } catch (e) {}
-        try { id = B.getDeviceId() || ''; } catch (e1) {}
-        try { sdk = String(B.androidVersion() || ''); model = B.deviceModel() || ''; } catch (e2) {}
-        parts.push(mac ? ('MAC: ' + mac + (src ? ' (' + src + ')' : '')) : 'MAC: —');
-        parts.push('ID: ' + (id ? 'ID-' + id : '—'));
-        if (sdk || model) parts.push('Android ' + sdk + (model ? ' · ' + model : ''));
-        d.textContent = parts.join('    ·    ');
-        var oldPlayerDiag = document.getElementById('az-diag-player');
-        if (oldPlayerDiag && oldPlayerDiag.parentNode) oldPlayerDiag.parentNode.removeChild(oldPlayerDiag);
+        var d1 = document.getElementById('az-diag');
+        if (d1 && d1.parentNode) d1.parentNode.removeChild(d1);
+        var d2 = document.getElementById('az-diag-player');
+        if (d2 && d2.parentNode) d2.parentNode.removeChild(d2);
     }
 
     /* UI (js/ui.js) появляется позже этого файла — перехватываем после загрузки */
@@ -1704,13 +1687,7 @@
                 return r;
             };
         }
-        /* Список настроек перерисовывается внутренней функцией ui.js (не через
-           UI.openSettings) — следим за ним наблюдателем и дописываем диагностику
-           под ним после каждой перерисовки. */
-        var list = document.getElementById('settings-list');
-        if (list && window.MutationObserver) {
-            new MutationObserver(function () { paintDiag(); }).observe(list, { childList: true });
-        }
+        paintDiag();
         paintAddress();
     }
 

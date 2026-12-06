@@ -59,7 +59,6 @@ class FlightRecorder(context: Context) {
     private val startElapsed: Long = SystemClock.elapsedRealtime()
     private val logDir: File = File(appContext.filesDir, "logs").apply { mkdirs() }
     private val currentFile: File = File(logDir, "session-current.log")
-    private val prevFile: File = File(logDir, "session-prev.log")
     private val freezeFile: File = File(logDir, "last-freeze.log")
 
     private val queue = LinkedBlockingQueue<String>(1024)
@@ -151,14 +150,12 @@ class FlightRecorder(context: Context) {
                 val reportText = buildFullReport(deviceId, isTv)
                 val reportBytes = reportText.toByteArray(Charsets.UTF_8)
 
+                // Удаляем ВСЕ предыдущие выгруженные лог-файлы в Download / кэше / внешних папках,
+                // чтобы на устройстве всегда лежал только один актуальный файл без мусора.
+                cleanupPreviousExportedLogs(activity)
+
                 // 1. Внутренний файл для FileProvider («Поделиться» на телефоне)
-                //    Старые временные выгрузки в кэше сразу удаляем, чтобы не копились.
                 val shareDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-                try {
-                    shareDir.listFiles()?.forEach { f ->
-                        if (f.isFile && f.name.startsWith("AndrozonTV-log-")) f.delete()
-                    }
-                } catch (_: Throwable) {}
                 val shareFile = File(shareDir, fileName)
                 shareFile.writeBytes(reportBytes)
                 lastShareFile = shareFile
@@ -471,15 +468,18 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
 
     private fun rotateSessions() {
         try {
-            if (currentFile.isFile && currentFile.length() > 0L) {
-                if (prevFile.exists()) prevFile.delete()
-                if (!currentFile.renameTo(prevFile)) {
-                    currentFile.copyTo(prevFile, overwrite = true)
-                    currentFile.delete()
+            // При создании нового лога сеанса удаляем старые файлы сеансов без накопления мусора
+            logDir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                if (f.name == freezeFile.name) {
+                    val ageMs = System.currentTimeMillis() - f.lastModified()
+                    if (ageMs > 12L * 3600_000L) f.delete()
+                } else {
+                    f.delete()
                 }
-                if (prevFile.isFile && prevFile.length() > MAX_PREV_BYTES) {
-                    trimLogFile(prevFile, MAX_PREV_BYTES)
-                }
+            }
+            File(appContext.cacheDir, "updates").listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("AndrozonTV-log-")) f.delete()
             }
         } catch (_: Throwable) {
         }
@@ -741,6 +741,7 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
             sb.appendLine(">>> ПОСЛЕДНИЕ ЗАВИСАНИЯ / СБОИ (last-freeze.log) <<<")
             sb.appendLine(readTailText(freezeFile, MAX_FREEZE_BYTES))
             sb.appendLine()
+            try { freezeFile.delete() } catch (_: Throwable) {}
         }
 
         sb.appendLine(">>> ТЕКУЩИЙ СЕАНС — ПОСЛЕДНИЕ 5 МИНУТ (session-current.log) <<<")
@@ -750,12 +751,6 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
             sb.appendLine("(пусто)")
         }
         sb.appendLine()
-
-        if (prevFile.isFile && prevFile.length() > 0L) {
-            sb.appendLine(">>> ПРЕДЫДУЩИЙ СЕАНС ДО ПЕРЕЗАПУСКА (session-prev.log) <<<")
-            sb.appendLine(readTailText(prevFile, MAX_PREV_BYTES))
-            sb.appendLine()
-        }
         return sb.toString()
     }
 
@@ -770,6 +765,39 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
             }
         } catch (e: Throwable) {
             "(ошибка чтения: ${e.message})"
+        }
+    }
+
+    /** Удаляет все предыдущие файлы выгрузки AndrozonTV-log-*.txt перед сохранением нового. */
+    private fun cleanupPreviousExportedLogs(activity: Activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                activity.contentResolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+                    arrayOf("AndrozonTV-log-%")
+                )
+            } catch (_: Throwable) {
+            }
+        }
+        val dirs = mutableListOf<File?>()
+        try {
+            @Suppress("DEPRECATION")
+            dirs.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+        } catch (_: Throwable) {}
+        try { dirs.add(File(activity.cacheDir, "updates")) } catch (_: Throwable) {}
+        try { dirs.add(activity.getExternalFilesDir(null)) } catch (_: Throwable) {}
+        try { dirs.add(activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)) } catch (_: Throwable) {}
+        for (dir in dirs) {
+            if (dir == null || !dir.isDirectory) continue
+            try {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.startsWith("AndrozonTV-log-")) {
+                        f.delete()
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -898,7 +926,6 @@ pre{background:#0d0f13;border:1px solid #252b36;border-radius:10px;padding:12px;
         private const val ROLLING_WINDOW_MS = 5 * 60_000L
         private const val MAX_SESSION_BYTES = 200_000L
         private const val KEEP_SESSION_BYTES = 128_000
-        private const val MAX_PREV_BYTES = 128_000
         private const val MAX_FREEZE_BYTES = 96_000
         private const val WATCHDOG_POLL_MS = 3_000L
         private const val MAIN_FREEZE_MS = 3_500L
