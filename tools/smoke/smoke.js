@@ -15,10 +15,13 @@ vc.on('jsdomError', (e) => log.push('jsdomError: ' + (e && e.message)));
 vc.on('error', (...a) => log.push('console.error: ' + a.join(' ')));
 vc.on('warn', (...a) => log.push('console.warn: ' + a.join(' ')));
 
+const diagLogs = [];
+const heartbeats = [];
+let mockHasFreeze = true;
 let prepareCount = 0;
 const mock = {
   isTv: () => false,   // телефон: слой касаний (ползунок, кнопки ±30, подсказки)
-  appVersion: () => '1.5.32',
+  appVersion: () => '1.5.34',
   platform: () => 'android',
   androidVersion: () => 30,
   deviceModel: () => 'Test Box',
@@ -54,6 +57,12 @@ const mock = {
   keepScreenOn: (on) => calls.push(['keepScreenOn', on]),
   reloadApp: () => calls.push(['reloadApp']),
   installUpdate: (url) => calls.push(['installUpdate', url]),
+  diagLog: (tag, msg) => diagLogs.push([tag, msg]),
+  diagHeartbeat: (snap) => heartbeats.push(snap),
+  exportDiagnostics: (portal) => calls.push(['exportDiagnostics', portal]),
+  shareExportedLog: () => { calls.push(['shareExportedLog']); return true; },
+  stopLogServer: () => calls.push(['stopLogServer']),
+  hasLastFreeze: () => mockHasFreeze,
   exit: () => calls.push(['exit']),
   openUrl: (url) => calls.push(['openUrl', url]),
   toast: (t) => calls.push(['toast', t])
@@ -81,10 +90,29 @@ const dom = new JSDOM(html, {
       });
     } catch (e) { /* настоящий localStorage уже есть */ }
     // сетевых запросов к порталу из теста нет — XHR падает, это ожидаемо
-    window.XMLHttpRequest = function () {
-      const xhr = { open() {}, setRequestHeader() {}, send() { setTimeout(() => { xhr.readyState = 4; xhr.status = 0; if (xhr.onerror) xhr.onerror(); }, 1); }, abort() {} };
-      return xhr;
+    function FakeXHR() {
+      this._listeners = {};
+      this.readyState = 0;
+      this.status = 0;
+      this.responseText = '';
+    }
+    FakeXHR.prototype.open = function () {};
+    FakeXHR.prototype.setRequestHeader = function () {};
+    FakeXHR.prototype.addEventListener = function (ev, fn) {
+      (this._listeners[ev] = this._listeners[ev] || []).push(fn);
     };
+    FakeXHR.prototype.send = function () {
+      const self = this;
+      setTimeout(() => {
+        self.readyState = 4;
+        self.status = 0;
+        const ls = self._listeners.error || [];
+        ls.forEach((fn) => { try { fn(); } catch (_) {} });
+        if (self.onerror) self.onerror();
+      }, 1);
+    };
+    FakeXHR.prototype.abort = function () {};
+    window.XMLHttpRequest = FakeXHR;
   }
 });
 
@@ -111,7 +139,7 @@ function check(name, cond, extra) {
   check('webapis.avplay заменён мостом', !!(W.webapis && W.webapis.avplay && W.webapis.avplay.open));
   check('tizen.application есть (exit/openUrl)', !!(W.tizen && W.tizen.application && W.tizen.application.getCurrentApplication));
   check('ANDROZON.platform = android', W.ANDROZON && W.ANDROZON.platform === 'android');
-  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.32', W.ANDROZON && W.ANDROZON.version);
+  check('ANDROZON.version из APK', W.ANDROZON && W.ANDROZON.version === '1.5.34', W.ANDROZON && W.ANDROZON.version);
 
   // --- адрес устройства ---
   const S = W.UI.state;
@@ -174,7 +202,7 @@ function check(name, cond, extra) {
   await sleep(50);
   check('синяя кнопка открывает настройки', S.screen === 'settings', S.screen);
   const diag = document.getElementById('az-diag');
-  check('диагностика в настройках', !!diag && /AA:BB:CC:DD:EE:FF/.test(diag.textContent) && /ID-0123456789ABCDEF/.test(diag.textContent), diag && diag.textContent);
+  check('техническая строка #az-diag под настройками полностью убрана', !diag, diag && diag.textContent);
   const rows = Array.from(document.querySelectorAll('#settings-list .sitem')).map((r) => r.querySelector('.k').textContent + ' = ' + (r.querySelector('.vt') || {}).textContent);
   check('в настройках строка MAC показывает адрес', rows.some((t) => /MAC/.test(t) && /AA:BB:CC:DD:EE:FF/.test(t)), JSON.stringify(rows));
   W.__azKey(10009); // BACK
@@ -279,6 +307,18 @@ function check(name, cond, extra) {
     check('касание инфо-панели справа → программа/архив (S.epgOpen)', S.epgOpen === true, S.epgOpen);
     S.lastBackAt = 0;
     W.__azKey(10009); await sleep(30);
+
+    // кнопка «три полоски» (KEYCODE_MENU -> K.TOOLS = 10135) в списке каналов открывает архив, а не настройки
+    S.epgOpen = false; S.screen = 'browse'; S.tab = 'live'; S.zone = 'items'; S.browseOver = false;
+    W.__azKey(10135); await sleep(20);
+    check('кнопка «три полоски» (TOOLS) в списке каналов открывает архив (не Настройки)', S.epgOpen === true && S.screen === 'browse', S.screen + '/' + S.epgOpen);
+    W.__azKey(10135); await sleep(20);
+    check('повторное нажатие «три полоски» (TOOLS) закрывает архив обратно в список каналов', S.epgOpen === false && S.screen === 'browse', S.screen + '/' + S.epgOpen);
+    S.browseOver = true;
+    W.__azKey(10135); await sleep(20);
+    check('кнопка «три полоски» (TOOLS) в списке каналов поверх эфира (browseOver) тоже открывает архив', S.epgOpen === true && S.screen === 'browse', S.screen + '/' + S.epgOpen);
+    W.__azKey(10009); await sleep(20);
+    S.browseOver = false;
   }
 
   // --- телефон: подсказки жестов, кнопки ±30, значок формата звука ---
@@ -302,6 +342,18 @@ function check(name, cond, extra) {
     W.UI.osdShow();
     const badges = Array.from(document.querySelectorAll('#p-badges .p-badge')).map((b) => b.textContent).join(' | ');
     check('значок «Формат: AC3 5.1 · FFmpeg» в панели', /AC3 5\.1 · FFmpeg/.test(badges), badges);
+
+    // кнопка «три полоски» (KEYCODE_MENU -> K.TOOLS = 10135) прямо при просмотре канала открывает архив (не Настройки)
+    const origLiveCh = W.App.liveChannel;
+    W.App.liveChannel = () => ({ id: 'c1', name: 'Канал 1' });
+    S3.playerOpen = true; S3.browseOver = false; S3.epgOpen = false; S3.screen = 'browse';
+    W.__azKey(10135); await sleep(20);
+    check('кнопка «три полоски» (TOOLS) при просмотре канала открывает архив (не останавливает плеер и не уходит в Настройки)',
+      S3.epgOpen === true && S3.playerOpen === true && S3.screen !== 'settings', S3.screen + '/epg=' + S3.epgOpen);
+    W.__azKey(10135); await sleep(20);
+    check('повторное нажатие «три полоски» (TOOLS) закрывает архив обратно к просмотру канала',
+      S3.epgOpen === false && S3.playerOpen === true, S3.screen + '/epg=' + S3.epgOpen);
+    W.App.liveChannel = origLiveCh;
   }
 
   // --- перемотка пальцем по полосе ---
@@ -529,7 +581,7 @@ function check(name, cond, extra) {
     W.UI.closePlayer();
   }
 
-  // --- телефон: выбор категорий и поиска в видеотеке (Фильмы) ---
+  // --- телефон: выбор категорий и поиска в видеотеке (Фильмы) + кнопка Настройки в #tabs ---
   {
     const SC = W.UI.state;
     const origCats = W.App.cats;
@@ -548,19 +600,59 @@ function check(name, cond, extra) {
     W.UI.showBrowse();
     W.UI.setTab('movies', true);
     await sleep(60);
-    const catRow = document.querySelector('#cat-list [data-i="2"]'); // «Категории» (__cats)
-    check('строка «Категории» отрендерена в Фильмах', !!catRow && SC.cats[2] && SC.cats[2].id === '__cats');
+    check('видеотека по умолчанию открыта в «Все» (__all)', SC.cats[0] && SC.cats[0].id === '__all' && SC.catIdx === 0 && SC.view.length === 2);
+    const catRow = document.querySelector('#cat-list [data-i="3"]'); // «Категории» (__cats)
+    check('строка «Категории» отрендерена в Фильмах', !!catRow && SC.cats[3] && SC.cats[3].id === '__cats');
     catRow.click();
     check('касание «Категории» на телефоне открывает окно #ov-cats', SC.catsOpen === true && !document.getElementById('ov-cats').classList.contains('hidden'));
     const tiles = document.querySelectorAll('#ov-cats-grid .cattile');
-    check('плитки категорий созданы (Новые, Все, Боевики, Комедии)', tiles.length === 4, tiles.length);
-    tiles[2].click(); // «Боевики»
+    check('плитки категорий созданы (Все, Боевики, Комедии — без искусственной «Новые»)', tiles.length === 3, tiles.length);
+    tiles[1].click(); // «Боевики»
     check('касание плитки «Боевики» выбирает категорию и фильтрует фильмы', SC.catsOpen === false && SC.chosen.movies && SC.chosen.movies.id === 'act' && SC.view.length === 1 && SC.view[0].id === 'm1', JSON.stringify(SC.view));
-    const searchRow = document.querySelector('#cat-list [data-i="0"]'); // «Поиск» (__search)
+    const searchRow = document.querySelector('#cat-list [data-i="1"]'); // «Поиск» (__search)
     searchRow.click();
     check('касание «Поиск» на телефоне открывает экранную клавиатуру #ov-search', SC.searchOpen === true && !document.getElementById('ov-search').classList.contains('hidden'));
     document.getElementById('search-close').click();
     check('касание подсказки закрытия закрывает #ov-search', SC.searchOpen === false && document.getElementById('ov-search').classList.contains('hidden'));
+
+    // проверим новую кнопку #tab-settings в верхней полосе вкладок (клик и пульт)
+    const tabSettings = document.getElementById('tab-settings');
+    check('кнопка #tab-settings видна в верхней полосе #tabs', !!tabSettings && tabSettings.style.display !== 'none');
+    tabSettings.click();
+    check('клик по #tab-settings открывает Настройки', SC.screen === 'settings');
+    W.__azKey(10009); // BACK
+    await sleep(20);
+    W.UI.setTab('series');
+    await sleep(30);
+    SC.zone = 'tabs';
+    SC.tabSettingsFocused = false;
+    W.__azKey(39); // RIGHT с крайней правой вкладки «Сериалы» → фокус на #tab-settings
+    check('стрелка ▶ с крайней правой вкладки переводит фокус на #tab-settings', SC.tabSettingsFocused === true && tabSettings.classList.contains('focused'));
+    W.__azKey(13); // ENTER → открывает Настройки
+    check('OK на #tab-settings открывает Настройки с пульта', SC.screen === 'settings');
+    W.__azKey(10009);
+    await sleep(20);
+
+    // проверим режим ТВ-приставки (body.az-tv): 15 каналов на страницу, ▶/◀ листают страницы, ▲/▼ по кольцу
+    document.body.classList.remove('az-touch');
+    document.body.classList.add('az-tv');
+    const tvChannels = [];
+    for (let ci = 1; ci <= 35; ci++) tvChannels.push({ id: 'tv' + ci, num: String(ci), name: 'TV ' + ci });
+    W.App.cats = (tab) => (tab === 'live' ? [{ id: 'g1', name: 'Общие' }] : []);
+    W.App.items = (tab) => (tab === 'live' ? tvChannels : []);
+    W.UI.setTab('live');
+    await sleep(40);
+    const renderedTvRows = document.querySelectorAll('#items .row').length;
+    check('в режиме ТВ-приставки (az-tv) рендерится ровно 15 каналов на экран', renderedTvRows === 15, renderedTvRows);
+    W.__azKey(39); // RIGHT → следующая страница (+15)
+    check('стрелка ▶ в списке ТВ на приставке листает на страницу 2 (канал #16, idx=15)', SC.itemIdx === 15 && SC.page === 1, 'idx=' + SC.itemIdx);
+    W.__azKey(37); // LEFT → назад на страницу 1 (idx=0)
+    check('стрелка ◀ возвращает на страницу 1 (idx=0)', SC.itemIdx === 0 && SC.page === 0, 'idx=' + SC.itemIdx);
+    W.__azKey(38); // UP на 0-м канале → кольцо в конец (idx=34)
+    check('стрелка ▲ на первом канале на приставке переходит по кольцу на последний (idx=34)', SC.itemIdx === 34, 'idx=' + SC.itemIdx);
+    document.body.classList.remove('az-tv');
+    document.body.classList.add('az-touch');
+
     W.App.cats = origCats;
     W.App.items = origItems;
     W.App.isLoaded = origIsLoaded;
@@ -630,7 +722,159 @@ function check(name, cond, extra) {
     const mark3 = calls.length;
     W.App.restart();
     check('смена плейлиста вызывает чистую перезагрузку AndrozonNative.reloadApp()', calls.slice(mark3).some((c) => c[0] === 'reloadApp'));
+
+    // --- проверка Настроек: диагностика визуально скрыта, вызов по коду 55555 и 5× MAC ---
+    W.UI.openSettings();
+    const sRows = Array.from(document.querySelectorAll('#settings-list .sitem'));
+    const updRow = sRows.find((r) => /Обновить приложение|App aktualisieren|Update app/.test(r.textContent));
+    const diagRow = sRows.find((r) => /Журнал диагностики|Diagnoseprotokoll|Diagnostic log/.test(r.textContent));
+    check('в Настройках визуально убран пункт «Журнал диагностики»', !diagRow, diagRow && diagRow.textContent);
+    check('в Настройках убрана нижняя техническая плашка кодеков звука (#az-diag-player)', !document.getElementById('az-diag-player'));
+    const markUpdClick = calls.length;
+    if (updRow) updRow.click();
+    const afterUpdClick = calls.slice(markUpdClick);
+    check('клик по «Обновить приложение» в Настройках вызывает installUpdate ровно 1 раз (без reloadApp)', afterUpdClick.length === 1 && afterUpdClick[0][0] === 'installUpdate', JSON.stringify(afterUpdClick));
+    W.__azUpdateEvent('progress', 62);
+    const updBtnEl = document.querySelector('#settings-list .sitem[data-action="update"] .btn');
+    check('кнопка в строке обновления живьём показывает процент скачивания', !!updBtnEl && updBtnEl.textContent === '62%…', updBtnEl && updBtnEl.textContent);
+    W.__azUpdateEvent('progress_mb', '11.4');
+    check('при неизвестном Content-Length кнопка показывает скачанные мегабайты', !!updBtnEl && updBtnEl.textContent === '11.4 MB…', updBtnEl && updBtnEl.textContent);
+
+    // проверим резервный URL скачивания, если портал вернул пустой/относительный url
+    await sleep(10);
+    W.U.request = () => Promise.resolve({ ok: true, platform: 'android', version: '1.5.99', url: '' });
+    await W.App.checkUpdate(true);
+    const markFallbackUpd = calls.length;
+    W.App.openUpdate();
+    const fallbackCalls = calls.slice(markFallbackUpd);
+    check('при пустом url openUpdate качает https://iptv.androzon.de/apk/?download=1', fallbackCalls.some((c) => c[0] === 'installUpdate' && c[1] === 'https://iptv.androzon.de/apk/?download=1'), JSON.stringify(fallbackCalls));
+
+    // неполный код 5554 не должен вызывать журнал диагностики
+    const markDiagPin = calls.length;
+    W.__azKey(53); W.__azKey(53); W.__azKey(53); W.__azKey(52);
+    check('неполный/неверный код (5554) не вызывает exportDiagnostics', !calls.slice(markDiagPin).some((c) => c[0] === 'exportDiagnostics'));
+
+    // секретная комбинация 55555 в Настройках открывает/выгружает журнал диагностики
+    const markDiag55555 = calls.length;
+    for (let k = 0; k < 5; k++) W.__azKey(53);
+    const afterDiag55555 = calls.slice(markDiag55555).filter((c) => c[0] === 'exportDiagnostics');
+    check('набор секретного кода 55555 в Настройках вызывает exportDiagnostics(portal) ровно 1 раз', afterDiag55555.length === 1 && afterDiag55555[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterDiag55555));
+
+    // резервный вызов для пультов без цифр (Fire TV Stick) / телефонов: 5 нажатий по строке MAC
+    const macRow = document.querySelector('#settings-list .sitem[data-action="mac"]');
+    const markMac5 = calls.length;
+    for (let k = 0; k < 5; k++) { if (macRow) macRow.click(); }
+    const afterMac5 = calls.slice(markMac5).filter((c) => c[0] === 'exportDiagnostics');
+    check('5 нажатий по строке MAC в Настройках также вызывает exportDiagnostics (резерв без цифровых кнопок)', afterMac5.length === 1 && afterMac5[0][1] === 'https://iptv.androzon.de', JSON.stringify(afterMac5));
+
+    W.__azDiagEvent('ok_json', JSON.stringify({
+      fileName: 'AndrozonTV-log-test.txt',
+      fullPath: '/storage/emulated/0/Download/AndrozonTV-log-test.txt',
+      lanUrl: 'http://192.168.178.42:8899',
+      dlUrl: 'http://192.168.178.42:8899/dl',
+      serverId: 'abc123',
+      sizeKb: 126,
+      isTv: false,
+      highlights: '20:42:01 [PLAYER] error test\n20:43:37 [XHR] TIMEOUT'
+    }));
+    const logModal = document.getElementById('az-log-modal');
+    const qrImg = logModal && logModal.querySelector('.az-log-qr');
+    check('после сохранения лога открывается окно #az-log-modal с офлайн QR-кодом и адресом Wi-Fi',
+      !!logModal && logModal.classList.contains('show') &&
+      !!qrImg && /^data:image\/svg\+xml;utf8,/.test(qrImg.getAttribute('src') || '') &&
+      logModal.textContent.indexOf('http://192.168.178.42:8899') >= 0 &&
+      logModal.textContent.indexOf('/storage/emulated/0/Download/AndrozonTV-log-test.txt') >= 0,
+      logModal && logModal.className);
+    const shareModalBtn = logModal && logModal.querySelector('.az-log-btn.primary');
+    const markShare = calls.length;
+    if (shareModalBtn) shareModalBtn.click();
+    check('кнопка «Поделиться файлом» в окне лога вызывает shareExportedLog()', calls.slice(markShare).some((c) => c[0] === 'shareExportedLog'));
+    const markCloseLog = calls.length;
+    W.__azKey(10009);
+    check('клавиша BACK закрывает окно лога и останавливает временный HTTP-сервер',
+      !logModal.classList.contains('show') && calls.slice(markCloseLog).some((c) => c[0] === 'stopLogServer'));
+
+    const settingsBackBtn = document.getElementById('az-settings-back');
+    check('на телефоне в Настройках есть кнопка «← Назад»', !!settingsBackBtn);
+
+    // проверим маскирование паролей в XHR-самописце
+    const testXhr = new W.XMLHttpRequest();
+    testXhr.open('GET', 'http://prov.test:8080/player_api.php?username=vasya&password=secret999&action=get_live_streams');
+    testXhr.send();
+    await sleep(15);
+    const xhrLogs = diagLogs.filter((d) => d[0] === 'XHR' && d[1].indexOf('prov.test') >= 0);
+    check('самописец перехватывает XHR и маскирует пароли (password=***)', xhrLogs.length >= 2 && xhrLogs.every((d) => d[1].indexOf('secret999') < 0 && d[1].indexOf('password=***') >= 0), JSON.stringify(xhrLogs));
+    check('самописец записал события UI, JS-PLAY, DOM-KEY и DOM-CLICK',
+      diagLogs.some((d) => d[0] === 'UI') &&
+      diagLogs.some((d) => d[0] === 'JS-PLAY') &&
+      diagLogs.some((d) => d[0] === 'DOM-KEY') &&
+      diagLogs.some((d) => d[0] === 'DOM-CLICK'),
+      'total diagLogs=' + diagLogs.length);
+
     W.U.request = origReq;
+  }
+
+  // --- оптимизация EPG и виртуализация окна программы (#ov-epg) для слабых ТВ-приставок ---
+  {
+    const nowTs = Date.now();
+    const xml = '<tv><channel id="c1"><display-name>Первый HD</display-name></channel>' +
+      '<programme start="20261205120000 +0000" stop="20261205130000 +0000" channel="c1">' +
+      '<title>Новости</title><desc>Очень длинное описание передачи</desc></programme></tv>';
+    const liteMap = W.EPG.parseXmltv(xml, 0, nowTs + 365 * 86400000, true);
+    const fullMap = W.EPG.parseXmltv(xml, 0, nowTs + 365 * 86400000, false);
+    check('EPG lite-режим пропускает <desc>, сохраняя название и время',
+      liteMap.c1 && liteMap.c1.length === 1 && liteMap.c1[0].title === 'Новости' && liteMap.c1[0].desc === '' &&
+      fullMap.c1 && fullMap.c1[0].desc.indexOf('длинное') >= 0);
+
+    // проверим скользящее окно #ov-epg на расписании из 360 передач (15 дней) и очистку DOM при закрытии
+    const origDeep = W.App.epgDeepFor;
+    const bigSchedule = [];
+    const start0 = nowTs - 10 * 86400000;
+    for (let i = 0; i < 360; i++) {
+      const st = start0 + i * 3600000;
+      bigSchedule.push({ start: st, stop: st + 3600000, title: 'Передача #' + i, desc: 'Описание ' + i });
+    }
+    W.App.epgDeepFor = () => Promise.resolve(bigSchedule);
+    const Se = W.UI.state;
+    Se.screen = 'browse'; Se.movieOpen = false; Se.detailOpen = false; Se.epgOpen = false; Se.searchOpen = false;
+    Se.tab = 'live';
+    Se.view = [{ id: 'ch_big', name: 'Первый HD', num: '1', archive: 14, catchup: 'default' }];
+    Se.itemIdx = 0;
+    Se.zone = 'items';
+    W.__azKey(415); // PLAY в списке каналов открывает #ov-epg
+    await sleep(30);
+    const epgBox = document.getElementById('epg-list');
+    check('окно #ov-epg виртуализировано: из 360 передач в DOM <= 95 строк',
+      Se.epgOpen === true && epgBox.children.length > 40 && epgBox.children.length <= 95,
+      'rendered=' + epgBox.children.length);
+    const dayBefore = Se.epgIdx;
+    W.__azKey(37); // LEFT = прыжок на предыдущий день
+    check('прыжок по дням в виртуализированном #ov-epg сдвигает окно и фокус',
+      Se.epgIdx < dayBefore && !!Se.epgFocusables[Se.epgIdx] && Se.epgFocusables[Se.epgIdx].classList.contains('focused'),
+      'idx=' + Se.epgIdx);
+    W.__azKey(10009); // BACK закрывает #ov-epg и очищает мёртвые DOM-узлы
+    check('закрытие #ov-epg освобождает DOM (#epg-list пуст)',
+      Se.epgOpen === false && epgBox.children.length === 0,
+      'afterClose=' + epgBox.children.length);
+    // проверим новую конфигурацию epg.androzon.de, noGuideSlots для каналов без гида и мост U.log -> FlightRecorder
+    check('выделенный EPG-сервер настроен в ANDROZON.epgApi', W.ANDROZON.epgApi === 'https://epg.androzon.de', W.ANDROZON.epgApi);
+    W.U.log('I', 'epg', 'compact-loaded-test');
+    check('U.log пробрасывается в нативный Android FlightRecorder (diagLog)',
+      diagLogs.some((d) => d[0] === 'AZ-EPG' && d[1].indexOf('compact-loaded-test') >= 0));
+
+    const origCanCatchup = W.App.canCatchup;
+    W.App.epgDeepFor = () => Promise.resolve([]);
+    W.App.canCatchup = () => true;
+    Se.view = [{ id: 'ch_noguide', name: 'Архивный без гида', num: '2', archive: 3, catchup: 'default' }];
+    Se.itemIdx = 0;
+    W.__azKey(415);
+    await sleep(30);
+    check('канал с архивом без программы получает 30-минутные синтетические слоты noGuideSlots()',
+      Se.epgOpen === true && Se.epgList.length > 50 && Se.epgList[0].synthetic === true,
+      'slots=' + Se.epgList.length);
+    W.__azKey(10009);
+    W.App.canCatchup = origCanCatchup;
+    W.App.epgDeepFor = origDeep;
   }
 
   // --- выход ---

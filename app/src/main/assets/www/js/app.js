@@ -17,12 +17,21 @@ var App = (function () {
         epgDeepCache: {},
         epgDeepPending: {},
         epgBad: {},
+        epgNowPending: null,
+        epgNowReady: false,
+        epgNowSources: {},
+        epgNowById: {},
+        sharavozVisiblePending: {},
+        sharavozVisibleTried: {},
         favs: {},
         mac: '',
         macKind: 'mac',
         address: { mac: '', id: '' },
         addressPending: null,
         epgDiscovery: null,
+        epgRefreshTimer: null,
+        epgRefreshAt: 0,
+        epgRefreshTryAt: 0,
         macTimer: null,
         liveCtx: null,
         catchupCtx: null,
@@ -42,7 +51,8 @@ var App = (function () {
         libAt: {},
         vodGen: 0,
         firstRun: 0,
-        activated: true
+        activated: true,
+        loggedActivation: null
     };
 
     /* ---------------- профиль и источник ---------------- */
@@ -105,7 +115,7 @@ var App = (function () {
 
     function profileKey(p) {
         if (!p) return '';
-        return [p.kind, p.host, p.user, p.pass, p.liveUrl || '', JSON.stringify(p.playlists || []),
+        return [p.kind, p.host, p.user, p.pass, JSON.stringify(p.playlists || []),
             p.vodKind, p.vodUrl, p.vodUser, p.vodPass, p.vodKey, p.vodAuth,
             p.epgUrl, p.catchupTemplate, p.posterBase].join('|');
     }
@@ -168,11 +178,13 @@ var App = (function () {
         if (status && status !== 'active' && status !== '1' && status !== 'enabled') {
             return { state: 'disabled', update: res.update || null };
         }
-        var prof = normalizeProfile((device && device.profile) || res.profile || (res.kind ? res : null), device);
-        if (!prof) return { state: 'empty', known: !!device, update: res.update || null };
         var act = device ? device.activated : undefined;
         var activated = !(act === false || act === 0 || act === '0' || act === 'false');
-        return { state: 'ok', profile: prof, activated: activated, update: res.update || null };
+        var prof = normalizeProfile((device && device.profile) || res.profile || (res.kind ? res : null), device);
+        /* Активация не зависит от плейлиста: пустая карточка после Telegram
+           всё равно должна сразу показать на ТВ зелёное «ОК». */
+        if (!prof) return { state: 'empty', known: !!device, activated: activated, update: res.update || null };
+        return { state: 'ok', known: !!device, profile: prof, activated: activated, update: res.update || null };
     }
 
     function adoptProfile(p) {
@@ -216,7 +228,9 @@ var App = (function () {
 
     function fetchConfig() {
         return ensureAddress().then(function () {
-            return U.request(configUrl(), { type: 'json', timeout: 15000 });
+            /* Успешный 15-секундный опрос не засоряет кольцевой журнал;
+               ошибки request всё равно записывает. */
+            return U.request(configUrl(), { type: 'json', timeout: 15000, quiet: true });
         });
     }
 
@@ -236,7 +250,9 @@ var App = (function () {
                 }
                 return;
             }
-            state.nextCheck = now + (wait || blocked || paused ? 10000 : 20000);
+            /* Портал обещает синхронизацию примерно за 20 секунд: активный
+               телевизор тоже опрашиваем каждые 15 секунд, а не раз в 45. */
+            state.nextCheck = now + (wait || blocked || paused ? 10000 : 15000);
             checkConfig(false);
         }, 1000);
     }
@@ -277,13 +293,11 @@ var App = (function () {
     /* Портал очистил настройки устройства: гасим источник и все списки,
        возвращаемся к экрану активации. Лицензия на портале не тронута. */
     function clearSource() {
-        if (window.Player.isActive() || (UI.state && UI.state.playerOpen) || state.now) stopPlayer();
-        state.applying = false;
+        if (window.Player.isActive() || (UI.state && UI.state.playerOpen)) stopPlayer();
         state.provider = null;
         state.profile = null;
         resetData();
         U.storageDel('profile');
-        UI.loadingStop();
         state.status = 'waiting';
         UI.showWait();
         UI.setWaitStatus('wait.notFound');
@@ -333,6 +347,14 @@ var App = (function () {
                 return;
             }
             var parsed = parseDevice(res);
+            if (parsed.known && parsed.activated !== undefined) {
+                state.activated = parsed.activated;
+                if (UI.paintActivation) UI.paintActivation();
+                if (U.log && state.loggedActivation !== parsed.activated) {
+                    state.loggedActivation = parsed.activated;
+                    U.log('I', 'config', 'activation=' + (parsed.activated ? 'yes' : 'no'));
+                }
+            }
             if (parsed.state === 'ok') {
                 state.activated = parsed.activated;
                 adoptPortalMac(parsed.profile.deviceMac);
@@ -368,17 +390,17 @@ var App = (function () {
         if (UI.isPauseOpen && UI.isPauseOpen()) UI.hidePause();
         var changed = profileKey(prof) !== profileKey(state.profile);
         if (changed) {
+            if (U.log) U.log('I', 'config', 'profile changed · ' + (prof.kind || 'unknown'));
             vodSeenReset();
             archMapReset();
             /* Настройки изменились на клиентском портале во время просмотра.
-               Простая подмена provider оставляла плеер со старым потоком и
-               приложение зависало. Сначала сохраняем новый профиль, затем
-               делаем полный контролируемый перезапуск. */
+               Простая подмена provider оставляла AVPlay со старым потоком и
+               телевизор зависал. Сначала сохраняем новый профиль, затем делаем
+               полный контролируемый перезапуск приложения. */
             if (state.profile && state.provider) {
                 adoptPortalMac(prof.deviceMac);
                 adoptProfile(prof);
                 state.applying = false;
-                UI.toast(T('toast.settingsUpdated'));
                 restart();
                 return;
             }
@@ -404,17 +426,15 @@ var App = (function () {
             state.applying = false;
             state.status = 'ok';
             state.loadedAt = Date.now();
-            if (!browsing) warmStart();
             if (browsing) {
                 UI.loadingStop();
                 UI.reload();
                 if (UI.state.screen === 'settings') UI.applyLang();
             } else {
+                warmStart();
                 bootReady(function () {
                     UI.loadingStop();
-                    UI.bootFinish(function () {
-                        enterBrowse();
-                    });
+                    UI.bootFinish(function () { enterBrowse(); });
                 });
             }
         }, function () {
@@ -440,14 +460,9 @@ var App = (function () {
         UI.showBrowse();
         UI.setTab('live');
         autoStartChannel();
-        /* Эфир уже играет, заставка прошла: программу догружаем сразу,
-           а фоновый прогрев каталога откладываем на 20 секунд, чтобы
-           не нагружать процессор и сеть телевизора в первые минуты. */
+        /* Эфир уже играет: обновляем только EPG. Видеотека остаётся полностью
+           спящей до явного открытия вкладки Фильмы или Сериалы. */
         warmEpgData();
-        setTimeout(function () {
-            if (state.booting || !state.provider) return;
-            warmCatalog();
-        }, 20000);
     }
 
     /* После заставки включаем последний просмотренный канал, а если его
@@ -479,11 +494,21 @@ var App = (function () {
        каналов: ждать программу и каталоги перед включением эфира нельзя,
        телевизор и без этого показывает картинку. */
     var BOOT_MIN = 6600;
+    /* Каналы, логотипы и актуальная программа загружаются на заставке.
+       Через одну минуту запуск продолжается даже без EPG. */
+    var BOOT_MAX = 60000;
 
     function bootReady(cb) {
         var elapsed = UI.bootElapsed ? UI.bootElapsed() : 0;
         if (!elapsed) { setTimeout(cb, 0); return; }
-        setTimeout(cb, Math.max(0, BOOT_MIN - elapsed));
+        setTimeout(function finishWhenWarm() {
+            var nowElapsed = UI.bootElapsed ? UI.bootElapsed() : BOOT_MAX;
+            if (state.epgNowPending && nowElapsed < BOOT_MAX) {
+                setTimeout(finishWhenWarm, Math.min(250, BOOT_MAX - nowElapsed));
+                return;
+            }
+            cb();
+        }, Math.max(0, BOOT_MIN - elapsed));
     }
 
     /* Прогреваем программу и логотипы первых каналов ещё на заставке:
@@ -491,87 +516,350 @@ var App = (function () {
        серверный прокси epg.php с накопленной историей, а не упёрся в
        урезанный 1–2-дневный XMLTV провайдера. */
     var epgWarmP = null;
+    function epgNowStorageKey() {
+        return 'epgNow.' + U.hash(state.profile ? profileId(state.profile) : 'none');
+    }
+
+    function applyEpgNow(data, liveItems) {
+        if (!data || !data.channels) return false;
+        if (data.updated && Date.now() - Number(data.updated) * 1000 > 14 * 86400000) return false;
+        var changed = false, applied = 0, byId = {};
+        for (var dk in data.channels) if (Object.prototype.hasOwnProperty.call(data.channels, dk)) {
+            var dr = data.channels[dk], did = String(dr && dr.channel || '');
+            if (did && !byId[did]) byId[did] = dr;
+        }
+        for (var i = 0; i < liveItems.length; i++) {
+            var ch = liveItems[i];
+            /* После асинхронного объединения провайдеров объект канала может
+               быть пересоздан. Точный tvg-id остаётся стабильным. */
+            var row = data.channels[U.hash(channelKey(ch))] || byId[String(ch.epgId || '')];
+            if (!row || !row.programmes || !row.programmes.length) continue;
+            var list = [];
+            for (var j = 0; j < row.programmes.length; j++) {
+                var p = row.programmes[j];
+                var startMs = Number(p.start || 0) * 1000;
+                var stopMs = Number(p.stop || 0) * 1000;
+                /* Вчерашний локальный snapshot остаётся аварийным кэшем, но
+                   завершившиеся передачи никогда не выдаём как актуальные. */
+                if (!stopMs || stopMs <= Date.now()) continue;
+                list.push({ start: startMs, stop: stopMs,
+                    title: String(p.title || ''), desc: '' });
+            }
+            if (!list.length) continue;
+            state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+            /* Храним now/next и на самом объекте: UI использует его даже если
+               составной ключ изменился после асинхронного объединения списков. */
+            ch.compactEpg = list;
+            ch.compactEpgAt = Date.now();
+            var stableId = String(ch.epgId || row.channel || '');
+            if (stableId) state.epgNowById[stableId] = { at: Date.now(), list: list };
+            if (!ch.icon && row.icon) ch.icon = row.icon;
+            changed = true;
+            applied++;
+        }
+        if (U.log && applied) U.log('I', 'epg', 'compact applied=' + applied + '/' + liveItems.length);
+        if (changed && window.UI) {
+            if (UI.refreshLogos) UI.refreshLogos();
+            if (UI.refresh) UI.refresh();
+        }
+        return changed;
+    }
+
+    function refreshEpgNow(liveItems) {
+        if (state.epgNowPending) return state.epgNowPending;
+        var base = String(window.ANDROZON.portal || '').replace(/\/+$/, '');
+        if (!base || !liveItems.length) return Promise.resolve(false);
+
+        /* Каждый M3U сохраняет собственный источник. Запрашиваем группы
+           последовательно: Sharavoz и обычные листы никогда не попадают в
+           один SQLite guide, а старый Tizen не получает сетевой шторм. */
+        var groups = {}, order = [], sharavoz = {};
+        for (var i = 0; i < liveItems.length; i++) {
+            var ch = liveItems[i];
+            var source = String(ch.sourceUrl || '');
+            /* Один playlist source обновляем только один раз за сеанс. Если
+               Media24 догрузился позже, Sharavoz повторно не запрашивается. */
+            if (state.epgNowSources[source]) continue;
+            if (/link-pile\.ch\/iptv\/p\//i.test(source)) {
+                if (!sharavoz[source]) sharavoz[source] = [];
+                sharavoz[source].push(ch);
+                continue;
+            }
+            if (!groups[source]) { groups[source] = []; order.push(source); }
+            groups[source].push(ch);
+        }
+        /* Большие листы (2000–3000 каналов) режем на стабильные пакеты.
+           Каждый пакет получает отдельный маленький snapshot и cron recipe. */
+        var batches = [], groupIds = {};
+        for (var oi = 0; oi < order.length; oi++) {
+            state.epgNowSources[order[oi]] = true;
+            var grouped = groups[order[oi]], allSeen = {}, allIds = [];
+            for (var gi = 0; gi < grouped.length; gi++) {
+                var gc = [grouped[gi].epgId, grouped[gi].streamId];
+                for (var gx = 0; gx < gc.length; gx++) {
+                    var gv = String(gc[gx] || '');
+                    if (gv && /^[A-Za-z0-9_.:-]{1,64}$/.test(gv) && !allSeen[gv]) {
+                        allSeen[gv] = true; allIds.push(gv);
+                    }
+                }
+            }
+            groupIds[order[oi]] = allIds.join(',');
+            for (var at = 0; at < grouped.length; at += 400) {
+                batches.push({ source: order[oi], items: grouped.slice(at, at + 400) });
+            }
+        }
+        /* Cold server miss не стирает последний рабочий локальный EPG. */
+        var previous = U.storageGet(epgNowStorageKey(), null);
+        var merged = { ok: true, updated: previous && previous.updated || Math.floor(Date.now() / 1000), channels: {} };
+        if (previous && previous.channels) {
+            for (var oldKey in previous.channels) if (Object.prototype.hasOwnProperty.call(previous.channels, oldKey)) {
+                merged.channels[oldKey] = previous.channels[oldKey];
+            }
+        }
+        var pos = 0;
+        function loadSharavoz() {
+            /* Один стартовый запрос на весь список: URL гида берётся из M3U,
+               сервер возвращает только актуальное окно. Никаких cron,
+               snapshots и запросов по 15 строк после открытия интерфейса. */
+            var sources = Object.keys(sharavoz), si = 0;
+            function bootstrap() {
+                if (si >= sources.length) return Promise.resolve();
+                var src = sources[si++], list = sharavoz[src];
+                state.epgNowSources[src] = true;
+                return prefetchSharavozStartup(list).then(bootstrap, bootstrap);
+            }
+            return bootstrap();
+            /* Старый static endpoint оставлен недостижимым для старых сборок. */
+            var sourcesOld = Object.keys(sharavoz), oldSi = 0;
+            function one() {
+                if (si >= sources.length) return Promise.resolve();
+                var src = sources[si++], list = sharavoz[src];
+                state.epgNowSources[src] = true;
+                var body = U.encodeParams({ mac: state.address.mac || '', id: state.address.id || '', source: src });
+                return U.request(base + '/epg-now.php', {
+                    method: 'POST', type: 'json', timeout: 15000,
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
+                }).then(function (data) {
+                    var matched = 0;
+                    if (data && data.ok && data.channels) {
+                        for (var x = 0; x < list.length; x++) {
+                            var item = list[x], schedule = data.channels[String(item.epgId || '')];
+                            if (!schedule || !schedule.length) continue;
+                            merged.channels[U.hash(channelKey(item))] = {
+                                channel: String(item.epgId || ''), icon: '', programmes: schedule
+                            };
+                            matched++;
+                        }
+                        applyEpgNow({ updated: data.updated, channels: merged.channels },
+                            (state.data.live && state.data.live.items) || liveItems);
+                    }
+                    if (U.log) U.log('I', 'epg', 'Sharavoz static · matched=' + matched + '/' + list.length);
+                }, function (err) {
+                    if (U.log) U.log('E', 'epg', 'Sharavoz static failed · ' +
+                        String(err && err.message || err || 'error'));
+                }).then(one);
+            }
+            return one();
+        }
+        function next() {
+            if (pos >= batches.length) return Promise.resolve(merged);
+            var batch = batches[pos++], source = batch.source, items = batch.items;
+            var rows = [], ids = [], seen = {};
+            for (var n = 0; n < items.length; n++) {
+                /* item.id вида p0-i123 — внутренний индекс приложения, не
+                   tvg-id. В XMLTV его нет, поэтому не отправляем на сервер. */
+                var item = items[n], cids = [item.epgId, item.streamId], clean = [];
+                for (var j = 0; j < cids.length; j++) {
+                    var id = String(cids[j] || '');
+                    if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
+                    clean.push(id);
+                    if (!seen[id]) { seen[id] = true; ids.push(id); }
+                }
+                rows.push({ key: U.hash(channelKey(item)), name: String(item.name || '').substring(0, 120), ids: clean });
+            }
+            var body = U.encodeParams({ mode: 'now', mac: state.address.mac || '', id: state.address.id || '',
+                source: source, ids: groupIds[source] || ids.join(','), channels: JSON.stringify(rows) });
+            return U.request(base + '/epg.php', {
+                method: 'POST', type: 'json', timeout: 180000,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body
+            }).then(function (data) {
+                if (data && data.ok && data.channels) {
+                    var matched = 0;
+                    for (var key in data.channels) if (Object.prototype.hasOwnProperty.call(data.channels, key)) {
+                        merged.channels[key] = data.channels[key];
+                        matched++;
+                    }
+                    /* Первый пакет сразу красит видимые каналы; не ждём все
+                       4–7 источников перед отображением текущей передачи. */
+                    applyEpgNow({ updated: data.updated || Math.floor(Date.now() / 1000),
+                        channels: data.channels }, (state.data.live && state.data.live.items) || liveItems);
+                    if (U.log) U.log('I', 'epg', 'compact batch ' + pos + '/' + batches.length +
+                        ' · channels=' + items.length + ' · matched=' + matched +
+                        ' · ' + String(data.storage || 'live'));
+                    if (data.updated) merged.updated = Math.max(merged.updated, Number(data.updated));
+                }
+            }, function (err) {
+                if (U.log) U.log('E', 'epg', 'compact batch ' + pos + '/' + batches.length +
+                    ' failed · ' + String(err && err.message || err || 'error'));
+            }).then(next);
+        }
+        state.epgNowPending = loadSharavoz().then(next).then(function (data) {
+            state.epgNowPending = null;
+            state.epgNowReady = true;
+            U.storageSet(epgNowStorageKey(), data);
+            return applyEpgNow(data, (state.data.live && state.data.live.items) || liveItems);
+        }, function () {
+            state.epgNowPending = null;
+            state.epgNowReady = true;
+            return false;
+        });
+        return state.epgNowPending;
+    }
+
+    /* Smart-IPTV-путь: один compact multi-запрос на все tvg-id каждого
+       родного url-tvg. XMLTV скачивает и индексирует постоянный VPS worker;
+       телевизор никогда не получает большой XML-файл. */
+    function epgServiceUrl() {
+        return String(window.ANDROZON.epgApi || '').replace(/\/+$/, '');
+    }
+
+    function epgServiceCacheKey(guide) {
+        /* v2 invalidates snapshots created while the worker erased XML child text. */
+        return 'epgService2.' + U.hash(String(guide || ''));
+    }
+
+    function applyServiceRows(list, rows, logos) {
+        rows = rows || {};
+        logos = logos || {};
+        var matched = 0, now = Date.now();
+        for (var i = 0; i < list.length; i++) {
+            var ch = list[i], resultKey = U.hash(channelKey(ch));
+            var raw = rows[resultKey] || rows[String(ch.epgId || '')];
+            if (!ch.icon && logos[resultKey]) ch.icon = logos[resultKey];
+            if (!raw || !raw.length) continue;
+            var schedule = [];
+            for (var p = 0; p < raw.length; p++) {
+                var start = Number(raw[p].start || 0) * 1000;
+                var stop = Number(raw[p].stop || 0) * 1000;
+                if (!stop || stop <= now) continue;
+                schedule.push({ start: start, stop: stop,
+                    title: String(raw[p].title || ''), desc: String(raw[p].subtitle || '') });
+            }
+            if (!schedule.length) continue;
+            state.epgCache[channelKey(ch)] = { at: now, list: schedule };
+            ch.compactEpg = schedule;
+            ch.compactEpgAt = now;
+            if (ch.epgId) state.epgNowById[String(ch.epgId)] = { at: now, list: schedule };
+            matched++;
+        }
+        return matched;
+    }
+
+    function loadNativeM3uEpg(liveItems) {
+        var api = epgServiceUrl();
+        if (!api) return Promise.resolve();
+        var groups = {}, order = [];
+        for (var i = 0; i < liveItems.length; i++) {
+            var ch = liveItems[i], url = String(ch && ch.epgUrl || '');
+            if (!url) continue;
+            if (!groups[url]) { groups[url] = []; order.push(url); }
+            groups[url].push(ch);
+        }
+        var jobs = [];
+        for (var g = 0; g < order.length; g++) {
+            (function (guide, list) {
+                var saved = U.storageGet(epgServiceCacheKey(guide), null);
+                if (saved && saved.channels) applyServiceRows(list, saved.channels, saved.logos);
+                var ids = [];
+                for (var n = 0; n < list.length; n++) ids.push({
+                    key: U.hash(channelKey(list[n])), id: String(list[n].epgId || ''),
+                    name: String(list[n].name || '')
+                });
+                function requestMulti(warmAttempt, networkAttempt) {
+                    var timeout = list.length > 1500 ? 15000 : 10000;
+                    return U.request(api + '/v1/multi', {
+                        method: 'POST', type: 'json', timeout: timeout,
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ guide: guide, channels: ids })
+                    }).then(function (data) {
+                        if (data && !data.ready && warmAttempt < 10) {
+                            return new Promise(function (resolve) { setTimeout(resolve, 1000); })
+                                .then(function () { return requestMulti(warmAttempt + 1, networkAttempt); });
+                        }
+                        var matched = applyServiceRows(list, data && data.channels, data && data.logos);
+                        if (data && data.ready && data.channels) {
+                            U.storageSet(epgServiceCacheKey(guide), {
+                                updated: Number(data.updated || 0), channels: data.channels,
+                                logos: data.logos || {}
+                            });
+                        }
+                        if (data && data.ready) state.epgRefreshAt = Date.now();
+                        var fallbackCount = data && data.fallbacks ? Object.keys(data.fallbacks).length : 0;
+                        if (U.log) U.log('I', 'epg', 'API multi · matched=' + matched + '/' + list.length +
+                            ' · fallback=' + fallbackCount + ' · ' + String(data && data.status || 'error'));
+                    }).catch(function (err) {
+                        if (networkAttempt >= 3) throw err;
+                        var delays = [2500, 8000, 20000];
+                        if (U.log) U.log('I', 'epg', 'API multi retry ' + (networkAttempt + 1) + '/3');
+                        return new Promise(function (resolve) {
+                            setTimeout(resolve, delays[networkAttempt] || 20000);
+                        }).then(function () { return requestMulti(warmAttempt, networkAttempt + 1); });
+                    });
+                }
+                jobs.push(requestMulti(0, 0).catch(function (err) {
+                    if (U.log) U.log('E', 'epg', 'API multi failed · ' + String(err && err.message || err));
+                }));
+            })(order[g], groups[order[g]]);
+        }
+        return Promise.all(jobs);
+    }
+
+    function refreshEpgIfStale(force) {
+        var now = Date.now();
+        /* Channel zapping must not create a request storm. It only repairs a
+           suspended/woken TV when the last successful EPG is genuinely old. */
+        if (!force && state.epgRefreshAt && now - state.epgRefreshAt < 10 * 60000) return;
+        if (state.epgRefreshTryAt && now - state.epgRefreshTryAt < 90 * 1000) return;
+        var live = (state.data.live && state.data.live.items) || [];
+        if (!live.length || epgWarmP) return;
+        state.epgRefreshTryAt = now;
+        warmEpgData();
+    }
+
+    function scheduleEpgRefresh() {
+        if (state.epgRefreshTimer) clearTimeout(state.epgRefreshTimer);
+        state.epgRefreshTimer = setTimeout(function refreshCurrentEpg() {
+            state.epgRefreshTimer = null;
+            refreshEpgIfStale(true);
+            scheduleEpgRefresh();
+        }, 10 * 60000);
+    }
+
     function warmEpgData() {
         if (epgWarmP) return epgWarmP;
         var liveItems = (state.data.live && state.data.live.items) || [];
         if (!liveItems.length) return Promise.resolve();
-        var provider = state.provider;
-        loadGuideLogos();
-        scheduleLiveEpg(provider);
+        /* Логотипы уже пришли из tvg-logo родного M3U. Никакие старые
+           portal/snapshot данные не применяем, чтобы источники не смешивались. */
         preloadLogos(liveItems.slice(0, 20));
-        epgWarmP = ensureAddress().catch(function () {}).then(function () {
-            /* прогреваем первую страницу из 100 каналов (две лёгкие пачки по 50),
-               чтобы при первом открытии списка каналов программа была уже в памяти */
-            return prefetchEpg(liveItems.slice(0, 100), null);
-        }).catch(function () {
+        state.epgNowReady = true;
+        epgWarmP = loadNativeM3uEpg(liveItems).catch(function () {
         }).then(function () {
             epgWarmP = null;
+            scheduleEpgRefresh();
         });
         return epgWarmP;
     }
 
-    /* Стартовый прогрев: на заставке тянем гид и только списки категорий
-       видеотеки, чтобы не забивать память и сеть в момент старта видео. */
+    /* На старте работает только телевидение. Категории, фильмы, сериалы и
+       постеры не запрашиваются, пока пользователь не откроет видеотеку. */
     var warmStartP = null;
     function warmStart() {
         if (warmStartP) return warmStartP;
-        var tabs = vodTabs();
-        var jobs = [warmEpgData()];
-        if (tabs.indexOf('movies') >= 0) {
-            jobs.push(ensureTab('movies').catch(function () {}));
-        }
-        if (tabs.indexOf('series') >= 0) {
-            jobs.push(ensureTab('series').catch(function () {}));
-        }
-        warmStartP = Promise.all(jobs).then(function () {
-            warmStartP = null;
-        }, function () {
+        warmStartP = warmEpgData().catch(function () {}).then(function () {
             warmStartP = null;
         });
         return warmStartP;
-    }
-
-    /* Первые N позиций вкладки: ленивый каталог подгружаем по категориям,
-       пока не наберём минимум (пустые категории провайдер тоже отдаёт). */
-    function warmFirstCats(tab, need) {
-        return ensureTab(tab).then(function () {
-            if (!isLazy(tab)) return null;
-            var list = cats(tab) || [];
-            var i = 0;
-            function step() {
-                if ((items(tab) || []).length >= need || i >= list.length || i >= 3) return null;
-                var c = list[i++];
-                if (!c || !c.id) return step();
-                return ensureCat(tab, c.id).catch(function () {
-                }).then(step);
-            }
-            return step();
-        }).catch(function () {});
-    }
-
-    /* Фоновая подготовка видеотеки после старта эфира: подгружаем только
-       первые категории для мгновенного открытия вкладок Фильмы/Сериалы,
-       не запуская 50+ запросов обхода по всем категориям, пока пользователь
-       сам не зашёл в раздел. */
-    function warmCatalog() {
-        var tabs = vodTabs();
-        var p = Promise.resolve();
-        if (tabs.indexOf('movies') >= 0) {
-            p = p.then(function () {
-                if (!state.provider) return null;
-                return warmFirstCats('movies', 24);
-            });
-        }
-        if (tabs.indexOf('series') >= 0) {
-            p = p.then(function () {
-                if (!state.provider) return null;
-                return new Promise(function (resolve) { setTimeout(resolve, 3000); });
-            }).then(function () {
-                if (!state.provider) return null;
-                return warmFirstCats('series', 24);
-            });
-        }
-        return p.catch(function () {});
     }
 
     function currentLiveChannel() {
@@ -583,14 +871,6 @@ var App = (function () {
         return null;
     }
 
-    /* Архив текущего канала греем, пока он играет: ответ с историей за
-       14 дней нужен раньше, чем клиент откроет «Архив». */
-    function warmChannelEpg(channel) {
-        if (!channel || !canCatchup(channel)) return;
-        if (!epgProxyUrl() || !state.address || !(state.address.mac || state.address.id)) return;
-        epgDeepFor(channel).catch(function () {});
-    }
-
     function preloadLogos(items) {
         for (var i = 0; i < items.length; i++) {
             var src = items[i] && items[i].icon;
@@ -600,6 +880,7 @@ var App = (function () {
     }
 
     function start() {
+        if (U.log) U.log('I', 'app', 'start v' + window.ANDROZON.version);
         var cached = normalizeProfile(U.storageGet('profile', null), null);
         state.booting = true;
         UI.boot();
@@ -610,25 +891,21 @@ var App = (function () {
             adoptPortalMac(cached.deviceMac);
             adoptProfile(cached);
             state.status = 'waiting';
-            startPolling();
-            state.nextCheck = Date.now() + 4000;
             ensureTab('live').then(function () {
-                if (state.provider === null) return;
                 state.status = 'ok';
                 state.loadedAt = Date.now();
+                /* Список открывается сразу; локальный снимок применяется
+                   синхронно, а единый компактный запрос обновляет его в фоне. */
                 warmStart();
                 bootReady(function () {
-                    if (state.provider === null) return;
                     UI.bootFinish(function () {
                         enterBrowse();
                         startPolling();
                     });
                 });
             }, function () {
-                if (state.provider === null) return;
                 state.status = 'error';
                 bootReady(function () {
-                    if (state.provider === null) return;
                     UI.bootFinish(function () {
                         UI.showWait();
                         UI.setWaitStatus('wait.sourceError', true);
@@ -677,9 +954,9 @@ var App = (function () {
     /* Каталог видеотеки живёт в памяти источника. Телевизор может не
        перезапускаться днями, поэтому по открытию вкладки старые данные
        выбрасываем — так новые фильмы провайдера появляются без перезапуска.
-       TTL 45 минут не убивает только что прогретый на старте каталог и не
-       сбрасывает состояние второго раздела при заходе в первый. */
-    var VOD_TTL_MS = 45 * 60000;
+       Компактный API-кэш делает повтор дешёвым; 10 минут гарантируют, что
+       ежедневное обновление около 07:00 быстро появится без перезапуска. */
+    var VOD_TTL_MS = 10 * 60000;
 
     function dropVod(tab) {
         state.data[tab] = null;
@@ -758,7 +1035,8 @@ var App = (function () {
                 setTimeout(function () {
                     if (!state.booting && state.provider === provider) loadGuideLogos();
                 }, 300);
-                if (!state.booting) scheduleLiveEpg(provider);
+                /* Compact snapshots обслуживают EPG; второй discovery/full
+                   проход здесь создавал повторные запросы после загрузки M3U. */
             }
             return normalized;
         }, function (err) {
@@ -1209,13 +1487,22 @@ var App = (function () {
     }
 
     function newArrivals(tab) {
-        return items(tab) || [];
+        var all = items(tab) || [];
+        var now = Date.now(), edge = new Date(now);
+        edge.setHours(7, 0, 0, 0);
+        if (now < edge.getTime()) edge.setDate(edge.getDate() - 1);
+        var cutoff = edge.getTime(), out = [];
+        for (var i = 0; i < all.length; i++) {
+            var it = all[i] || {};
+            var ts = Math.max((Number(it.added) || 0) * 1000, Number(it.firstSeen) || 0);
+            if (ts >= cutoff && ts <= now + 86400000) out.push(it);
+        }
+        return out;
     }
 
     function ensureNew(tab) {
         return ensureTab(tab).then(function () {
-            startScan(tab);
-            return newArrivals(tab);
+            return startScan(tab).then(function () { return newArrivals(tab); });
         });
     }
 
@@ -1230,6 +1517,8 @@ var App = (function () {
 
     function resetData() {
         state.epgDiscovery = null;
+        if (state.epgRefreshTimer) clearTimeout(state.epgRefreshTimer);
+        state.epgRefreshTimer = null;
         state.data = { live: null, movies: null, series: null };
         state.pending = {};
         state.catState = {};
@@ -1240,6 +1529,10 @@ var App = (function () {
         state.epgDeepCache = {};
         state.epgDeepPending = {};
         state.epgBad = {};
+        state.epgNowPending = null;
+        state.epgNowReady = false;
+        state.epgNowSources = {};
+        state.epgNowById = {};
         state.liveCtx = null;
         logoP = null;
         EPG.clearCache();
@@ -1394,7 +1687,7 @@ var App = (function () {
 
     function channelKey(ch) {
         var pid = state.profile ? profileId(state.profile) : '';
-        return pid + ':' + (ch.epgUrl || '') + ':' + (ch.epgId || ch.id);
+        return pid + ':' + (ch.sourceUrl || '') + ':' + (ch.epgUrl || '') + ':' + (ch.epgId || ch.id);
     }
 
     /* Адрес XMLTV: сначала из плейлиста/профиля, затем встроенный у провайдера
@@ -1413,6 +1706,18 @@ var App = (function () {
     function epgProxyUrl() {
         var base = String(window.ANDROZON.portal || '').replace(/\/+$/, '');
         return base ? base + '/epg.php' : '';
+    }
+
+    /* Единая очередь для ВСЕХ запросов к EPG-прокси. Одной последовательности
+       внутри prefetch недостаточно: UI может одновременно вызвать epgFor для
+       десятков строк, и каждая создаст свой POST. Tizen 3.0 от такого шторма
+       завершает WebApp по памяти. */
+    var epgProxyQueue = Promise.resolve();
+    function epgProxyLoad(url, opts) {
+        var run = function () { return EPG.load(url, opts); };
+        var job = epgProxyQueue.then(run, run);
+        epgProxyQueue = job.then(function () {}, function () {});
+        return job;
     }
 
     /* id каналов для серверного фильтра: потоковые номера и tvg-id/EPG-id.
@@ -1496,10 +1801,32 @@ var App = (function () {
 
     function epgFor(ch) {
         if (!ch) return Promise.resolve([]);
+        /* Возраст получения не делает расписание неверным. Пока в compact
+           есть ещё не закончившаяся передача, наведение не должно заменять
+           уже нарисованную строку на «Нет программы». */
+        if (ch.compactEpg && ch.compactEpg.length &&
+            ch.compactEpg[ch.compactEpg.length - 1].stop > Date.now()) {
+            return Promise.resolve(ch.compactEpg);
+        }
+        var stable = state.epgNowById[String(ch.epgId || '')];
+        if (stable && stable.list && stable.list.length &&
+            stable.list[stable.list.length - 1].stop > Date.now()) {
+            return Promise.resolve(stable.list);
+        }
         var key = channelKey(ch);
         var cached = state.epgCache[key];
-        if (cached && Date.now() - cached.at < 25 * 60000) return Promise.resolve(cached.list);
+        if (cached && cached.list && cached.list.length &&
+            cached.list[cached.list.length - 1].stop > Date.now()) return Promise.resolve(cached.list);
         if (state.epgPending[key]) return state.epgPending[key];
+
+        /* Списку каналов служит единый compact now/next. Пока он прогревается
+           и после его ответа не запускаем сотни поштучных XMLTV fallback.
+           Полный архив остаётся доступен отдельно через epgDeepFor(). */
+        if (epgProxyUrl() && ((state.provider && state.provider.kind === 'm3u') ||
+            state.epgNowPending || state.epgNowReady)) {
+            state.epgCache[key] = { at: Date.now(), list: [] };
+            return Promise.resolve([]);
+        }
 
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var direct = xmltvUrlFor(ch);
@@ -1561,7 +1888,7 @@ var App = (function () {
                 /* Запрашиваем у портала конкретный канал (а не все 700 каналов
                    разом!): это занимает ~2 КБ и никогда не затыкается по размеру,
                    лимиту POST или таймауту. А массовую страницу грузит prefetchEpgBatch. */
-                return EPG.load(proxy, {
+                return epgProxyLoad(proxy, {
                     key: 'proxy-ch|' + key,
                     nocache: true,
                     method: 'POST',
@@ -1571,6 +1898,7 @@ var App = (function () {
                     body: U.encodeParams({
                         mac: addr.mac || '',
                         id: addr.id || '',
+                        source: ch.sourceUrl || '',
                         ids: singleIds,
                         names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
                         past: 1,
@@ -1622,75 +1950,72 @@ var App = (function () {
         for (var i = 0; i < keys.length - EPG_DEEP_MAX; i++) delete state.epgDeepCache[keys[i]];
     }
 
+    /* Если родной EPG временно не содержит канал, это не отменяет архив,
+       обещанный самим M3U. Показываем нейтральные часовые интервалы: зритель
+       может открыть нужный час, но приложение не выдумывает названия передач. */
+    function hourlyArchiveFallback(ch) {
+        if (!canCatchup(ch)) return [];
+        var days = parseInt(ch.archive || ch.catchupDays || 1, 10);
+        days = Math.max(1, Math.min(8, isNaN(days) ? 1 : days));
+        var now = Date.now(), edge = new Date(now);
+        edge.setMinutes(0, 0, 0);
+        var first = edge.getTime() - days * 86400000;
+        var out = [];
+        for (var start = first; start <= edge.getTime(); start += 3600000) {
+            out.push({ start: start, stop: start + 3600000,
+                title: T('epg.noData'), desc: '', hourlyFallback: true });
+        }
+        return out;
+    }
+
     /* Архив одного канала: тот же портал, но с past=14 — вся накопленная
        история. Список каналов грузит только текущую и следующая передачу,
        поэтому старт быстрый. */
     function epgDeepFor(ch) {
         if (!ch) return Promise.resolve([]);
-        var proxy = epgProxyUrl();
-        if (!proxy) return epgFor(ch);
         var key = channelKey(ch);
+        /* Расписание выбранного канала читается из готового VPS-индекса.
+           Наличие EPG не зависит от поддержки воспроизведения архива. */
+        var guide = xmltvUrlFor(ch);
+        var proxy = epgServiceUrl();
+        if (!proxy || !guide) return epgFor(ch);
         var hit = state.epgDeepCache[key];
         if (hit && Date.now() - hit.at < EPG_DEEP_TTL) return Promise.resolve(hit.list);
+        /* v2 ignores archive rows cached before XMLTV titles were fixed. */
+        /* v3 invalidates schedules that may point at an obsolete duplicate ID. */
+        var diskKey = 'epgArchive10.' + U.hash(key);
+        var diskHit = U.storageGet(diskKey, null);
+        if (diskHit && diskHit.at && diskHit.list && Date.now() - diskHit.at < EPG_DEEP_TTL) {
+            state.epgDeepCache[key] = diskHit;
+            return Promise.resolve(diskHit.list);
+        }
         if (state.epgDeepPending[key]) return state.epgDeepPending[key];
 
-        var ids = [], seen = {};
-        var src = [ch.epgId, ch.streamId, ch.id];
-        for (var i = 0; i < src.length; i++) {
-            var v = String(src[i] || '');
-            if (!v || seen[v] || !/^[A-Za-z0-9_.:-]{1,64}$/.test(v)) continue;
-            seen[v] = 1;
-            ids.push(v);
-        }
-        if (!ids.length) return epgFor(ch);
-
-        var p = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
-            if (!addr || !(addr.mac || addr.id)) {
-                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+        var p = U.request(proxy + '/v1/schedule?guide=' + encodeURIComponent(guide) +
+            '&channel=' + encodeURIComponent(String(ch.epgId || '')) +
+            '&name=' + encodeURIComponent(String(ch.name || '')) + '&days=7', {
+            type: 'json', timeout: 8000
+        }).then(function (data) {
+            var raw = data && data.programmes || [], list = [];
+            for (var ri = 0; ri < raw.length; ri++) list.push({
+                start: Number(raw[ri].start || 0) * 1000,
+                stop: Number(raw[ri].stop || 0) * 1000,
+                title: String(raw[ri].title || ''),
+                desc: String(raw[ri].descr || raw[ri].subtitle || '')
+            });
+            if (!list.length) {
+                return epgFor(ch).then(function (light) {
+                    var hourly = (!light || !light.length) ? hourlyArchiveFallback(ch) : [];
+                    return { list: (light && light.length) ? light : hourly,
+                        deep: !!hourly.length, partial: !!hourly.length };
+                });
             }
-            return EPG.load(proxy, {
-                /* ключ только для склейки одновременных запросов одного канала:
-                   кэш уровня EPG здесь нельзя — иначе карта первого канала
-                   подставляется всем остальным и архив «работает» через один */
-                key: 'proxy-deep|' + key,
-                nocache: true,
-                method: 'POST',
-                timeout: 120000,
-                maxBytes: 12582912,
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: U.encodeParams({
-                    mac: addr.mac || '',
-                    id: addr.id || '',
-                    ids: ids.join(','),
-                    names: String(ch.name || '').replace(/[\r\n]+/g, ' ').substring(0, 120),
-                    past: 14,
-                    future: 3
-                })
-            }).then(function (map) {
-                var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
-                if (!list.length && ch.streamId) list = EPG.forChannel(map, ch.streamId, ch.name);
-                if (!list.length && ch.id) list = EPG.forChannel(map, ch.id, ch.name);
-                if (!ch.icon) {
-                    var icon = EPG.iconFor(map, ids, ch.name);
-                    if (icon) {
-                        ch.icon = icon;
-                        if (window.UI && UI.refreshLogos) UI.refreshLogos();
-                    }
-                }
-                if (!list.length) {
-                    return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
-                }
-                /* Портал в первые пару минут после простоя мог отдать только
-                   будущее («на сегодня и завтра»), пока в фоне догружает гид:
-                   если самой ранней передаче меньше 6 часов назад — не морозим
-                   кэш на 6 часов, а ставим короткий TTL 45 с, чтобы при следующем
-                   открытии гида подтянулось всё EPG с архивом. */
-                var now = Date.now();
-                var earliest = list[0] ? list[0].start : now;
-                var hasHistory = earliest < now - 6 * 3600000;
-                return { list: list, deep: true, partial: !hasHistory };
-            }).catch(function () {
-                return epgFor(ch).then(function (light) { return { list: light, deep: false }; });
+            return { list: list, deep: true, partial: false };
+        }).catch(function () {
+            return epgFor(ch).then(function (light) {
+                var hourly = (!light || !light.length) ? hourlyArchiveFallback(ch) : [];
+                return { list: (light && light.length) ? light : hourly,
+                    deep: !!hourly.length, partial: !!hourly.length };
             });
         });
 
@@ -1698,6 +2023,14 @@ var App = (function () {
             if (res.deep) {
                 var cachedAt = res.partial ? (Date.now() - EPG_DEEP_TTL + 45000) : Date.now();
                 state.epgDeepCache[key] = { at: cachedAt, list: res.list };
+                /* arcEPGData-аналог: повторное открытие того же канала не
+                   ждёт сеть и переживает перезапуск приложения. */
+                var diskList = [];
+                for (var di = 0; di < res.list.length; di++) diskList.push({
+                    start: res.list[di].start, stop: res.list[di].stop,
+                    title: String(res.list[di].title || ''), desc: ''
+                });
+                U.storageSet(diskKey, { at: cachedAt, list: diskList });
                 trimDeepCache();
             }
             state.epgDeepPending[key] = null;
@@ -1718,7 +2051,7 @@ var App = (function () {
         var seen = {}, out = [];
         var order = ['epgId', 'streamId', 'id'];
         for (var j = 0; j < order.length; j++) {
-            for (var i = 0; i < items.length && out.length < 400; i++) {
+            for (var i = 0; i < items.length && out.length < 2000; i++) {
                 var ch = items[i];
                 if (!ch) continue;
                 var id = String(ch[order[j]] || '');
@@ -1730,18 +2063,19 @@ var App = (function () {
         return out.join(',');
     }
 
-    function prefetchEpgBatch(batch, onChannel) {
+    function prefetchEpgBatch(batch, onChannel, fallback) {
         var proxy = epgProxyUrl();
         var idsParam = epgIdsForList(batch);
         if (!proxy || !idsParam) return Promise.resolve(false);
         return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
             if (!addr || !(addr.mac || addr.id)) return false;
-            var bkey = 'proxy-batch|' + U.hash(idsParam + '|' + epgNamesParam(batch));
+            var bkey = 'proxy-batch|' + (fallback ? 'fallback|' : 'native|') +
+                U.hash(idsParam + '|' + epgNamesParam(batch));
             /* ВАЖНО: want здесь НЕ передаём! Сервер epg.php уже отфильтровал ровно
                запрошенную пачку из 50 каналов (ответ крошечный, ~15–30 КБ). Если
                передать want, клиентский фильтр отбросит передачи каналов, которые
                на сервере сопоставились по транслиту/алиасу display-name или без шапки. */
-            return EPG.load(proxy, {
+            return epgProxyLoad(proxy, {
                 key: bkey,
                 method: 'POST',
                 timeout: 45000,
@@ -1750,6 +2084,8 @@ var App = (function () {
                 body: U.encodeParams({
                     mac: addr.mac || '',
                     id: addr.id || '',
+                    source: batch[0] ? (batch[0].sourceUrl || '') : '',
+                    fallback: fallback ? 1 : 0,
                     ids: idsParam,
                     names: epgNamesParam(batch),
                     past: 1,
@@ -1782,13 +2118,158 @@ var App = (function () {
         });
     }
 
-    /* Строки видимых каналов красим до выбора. Если есть прокси-портал —
-       запрашиваем компактной пачкой текущую страницу каналов (~50 шт.), а если
-       в общем гиде портала какого-то канала нет — добираем из прямого гида/API. */
+    function sharavozMultiKey(source) {
+        return 'epgMulti.' + U.hash(String(source || ''));
+    }
+
+    function prefetchSharavozStartup(channels) {
+        var proxy = epgProxyUrl();
+        var idsParam = epgIdsForList(channels);
+        if (!proxy || !idsParam || !channels.length) return Promise.resolve(false);
+        var source = String(channels[0].sourceUrl || '');
+        /* Как в Smart IPTV: сначала мгновенно поднимаем локальный epg1/epg2,
+           затем один сетевой multi-запрос обновляет и мерджит данные. */
+        var local = U.storageGet(sharavozMultiKey(source), null);
+        if (local && local.channels) applyEpgNow(local, channels);
+        return ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+            return epgProxyLoad(proxy, {
+                key: 'sharavoz-start|' + U.hash(String(channels[0].sourceUrl || '') + '|' + idsParam),
+                nocache: true,
+                method: 'POST',
+                timeout: 55000,
+                maxBytes: 16777216,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: U.encodeParams({
+                    mac: addr.mac || '', id: addr.id || '',
+                    source: channels[0].sourceUrl || '', ids: idsParam,
+                    past: 0, future: 1
+                })
+            }).then(function (map) {
+                applyMapIcons(map);
+                var matched = 0;
+                var snapshot = { updated: Math.floor(Date.now() / 1000), channels: {} };
+                for (var i = 0; i < channels.length; i++) {
+                    var ch = channels[i];
+                    var list = EPG.forChannel(map, ch.epgId, ch.name, !!ch.epgId);
+                    if (!list.length) continue;
+                    state.epgCache[channelKey(ch)] = { at: Date.now(), list: list };
+                    ch.compactEpg = list;
+                    ch.compactEpgAt = Date.now();
+                    if (ch.epgId) state.epgNowById[String(ch.epgId)] = { at: Date.now(), list: list };
+                    var compact = [], now = Date.now();
+                    for (var p = 0; p < list.length && compact.length < 2; p++) {
+                        if (list[p].stop <= now) continue;
+                        compact.push({ start: Math.floor(list[p].start / 1000),
+                            stop: Math.floor(list[p].stop / 1000), title: String(list[p].title || '') });
+                    }
+                    if (compact.length && ch.epgId) snapshot.channels[String(ch.epgId)] = {
+                        channel: String(ch.epgId), icon: '', programmes: compact
+                    };
+                    matched++;
+                }
+                if (Object.keys(snapshot.channels).length) U.storageSet(sharavozMultiKey(source), snapshot);
+                if (U.log) U.log('I', 'epg', 'Sharavoz startup · matched=' + matched + '/' + channels.length);
+                return matched > 0;
+            });
+        });
+    }
+
+    function prefetchSharavozVisible(channels, onChannel) {
+        var proxy = epgProxyUrl();
+        if (!proxy || !channels.length) return Promise.resolve();
+        var rows = [], ids = [], seen = {};
+        for (var i = 0; i < channels.length && rows.length < 20; i++) {
+            var ch = channels[i], id = String(ch && ch.epgId || '');
+            var cached = ch && (ch.compactEpg || (state.epgCache[channelKey(ch)] || {}).list);
+            if (cached && cached.length) {
+                if (typeof onChannel === 'function') onChannel(ch, cached);
+                continue;
+            }
+            if (!id || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) continue;
+            rows.push({ key: U.hash(channelKey(ch)), name: String(ch.name || '').substring(0, 120), ids: [id] });
+            if (!seen[id]) { seen[id] = true; ids.push(id); }
+        }
+        if (!rows.length) return Promise.resolve();
+        /* UI перерисовывается много раз при запуске и навигации. Один экран
+           должен означать ровно один HTTP-запрос, а не новый запрос на каждую
+           перерисовку. После неудачи выдерживаем минуту, чтобы не забивать
+           SQLite десятками одновременно ожидающих соединений. */
+        var requestKey = String(channels[0].sourceUrl || '') + '|' + ids.slice().sort().join(',');
+        if (state.sharavozVisiblePending[requestKey]) return state.sharavozVisiblePending[requestKey];
+        var triedAt = Number(state.sharavozVisibleTried[requestKey] || 0);
+        if (triedAt && Date.now() - triedAt < 60000) return Promise.resolve();
+        state.sharavozVisibleTried[requestKey] = Date.now();
+        var request = ensureAddress().catch(function () { return state.address; }).then(function (addr) {
+            return U.request(proxy, {
+                method: 'POST', type: 'json', timeout: 12000,
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: U.encodeParams({ mode: 'visible', mac: addr.mac || '', id: addr.id || '',
+                    source: channels[0].sourceUrl || '', ids: ids.join(','), channels: JSON.stringify(rows) })
+            }).then(function (data) {
+                if (!data || !data.channels) return;
+                applyEpgNow(data, (state.data.live && state.data.live.items) || channels);
+                for (var x = 0; x < channels.length; x++) {
+                    var list = epgFor(channels[x]);
+                    (function (item, promise) {
+                        promise.then(function (schedule) {
+                            if (schedule.length && typeof onChannel === 'function') onChannel(item, schedule);
+                        });
+                    })(channels[x], list);
+                }
+                if (U.log) U.log('I', 'epg', 'Sharavoz visible · rows=' + rows.length);
+            });
+        }).catch(function (err) {
+            if (U.log) U.log('E', 'epg', 'Sharavoz visible failed · ' + String(err && err.message || err || 'error'));
+        });
+        state.sharavozVisiblePending[requestKey] = request.then(function (value) {
+            delete state.sharavozVisiblePending[requestKey];
+            return value;
+        }, function (err) {
+            delete state.sharavozVisiblePending[requestKey];
+            throw err;
+        });
+        return state.sharavozVisiblePending[requestKey];
+    }
+
+    /* Строки видимых каналов красим до выбора. */
     function prefetchEpg(channels, onChannel) {
         if (!channels || !channels.length) return Promise.resolve();
         var xtream = !!(state.provider && state.provider.kind === 'xtream');
         var hasProxy = !!epgProxyUrl();
+        if (state.provider && state.provider.kind === 'm3u') {
+            for (var mi = 0; mi < channels.length; mi++) {
+                var mch = channels[mi];
+                var mlist = mch && (mch.compactEpg || (state.epgCache[channelKey(mch)] || {}).list);
+                if (mlist && mlist.length && typeof onChannel === 'function') onChannel(mch, mlist);
+            }
+            return Promise.resolve();
+        }
+        if (hasProxy && /link-pile\.ch\/iptv\/p\//i.test(String(channels[0].sourceUrl || ''))) {
+            /* Sharavoz полностью прогрет на заставке. После запуска сеть при
+               листании не трогаем; при неудаче стартуем без программы. */
+            for (var si = 0; si < channels.length; si++) {
+                var sch = channels[si];
+                var scached = sch && (sch.compactEpg || (state.epgCache[channelKey(sch)] || {}).list);
+                if (scached && scached.length && typeof onChannel === 'function') onChannel(sch, scached);
+            }
+            return Promise.resolve();
+        }
+        if (hasProxy && (state.epgNowPending || state.epgNowReady)) {
+            /* Compact snapshot уже наполнил epgCache. Не запускаем старые
+               batch/single POST при перерисовке и перемещении по списку. */
+            var fallbackRows = [];
+            for (var pi = 0; pi < channels.length; pi++) {
+                var pc = channels[pi], ph = pc && state.epgCache[channelKey(pc)];
+                if (ph && ph.list && ph.list.length) {
+                    if (typeof onChannel === 'function') onChannel(pc, ph.list);
+                } else if (pc) fallbackRows.push(pc);
+            }
+            /* Родной url-tvg уже обработан стартовым multi-запросом. Только
+               отсутствующие на текущем экране каналы спрашиваем у резервного
+               EPG портала — никогда не заменяем данные самого M3U. */
+            if (fallbackRows.length) return prefetchEpgBatch(fallbackRows.slice(0, 15), onChannel, true);
+            return Promise.resolve();
+        }
         var shared = !!(hasProxy || xmltvUrlFor(null));
         var max = Math.min(channels.length, shared ? 120 : (xtream ? 15 : 120));
         var list = channels.slice(0, max);
@@ -1814,18 +2295,20 @@ var App = (function () {
                     }
                     if (!missing.length) return nextChunk();
                     if (xmltvUrlFor(missing[0])) {
-                        return epgFor(missing[0]).catch(function () { return []; }).then(function (fl) {
-                            if (typeof onChannel === 'function') onChannel(missing[0], fl);
-                            var rest = [];
-                            for (var r = 1; r < missing.length; r++) {
-                                (function (ch) {
-                                    rest.push(epgFor(ch).then(function (el) {
-                                        if (typeof onChannel === 'function') onChannel(ch, el);
-                                    }, function () {}));
-                                })(missing[r]);
-                            }
-                            return Promise.all(rest).then(nextChunk);
-                        });
+                        /* Старый Tizen 3.0 падает по памяти, если одновременно
+                           отправить 30–50 POST к EPG-прокси. Общий XMLTV всё
+                           равно кэшируется после первого запроса: fallback
+                           выполняем последовательно и только для видимых строк. */
+                        var fi = 0;
+                        var fcap = Math.min(missing.length, 15);
+                        function nextFallback() {
+                            if (fi >= fcap) return nextChunk();
+                            var fch = missing[fi++];
+                            return epgFor(fch).then(function (el) {
+                                if (typeof onChannel === 'function') onChannel(fch, el);
+                            }, function () {}).then(nextFallback, nextFallback);
+                        }
+                        return nextFallback();
                     }
                     /* поштучный fallback только для первых видимых строк, чтобы не спамить */
                     var mi = 0;
@@ -2098,8 +2581,8 @@ var App = (function () {
         var map = U.storageGet('resume', {}) || {};
         var v = map[key];
         if (!v) return null;
-        if (typeof v === 'number') return { pos: v, dur: 0 };
-        return { pos: (v && v.p) || 0, dur: (v && v.d) || 0 };
+        if (typeof v === 'number') return { pos: v, dur: 0, t: 0 };
+        return { pos: (v && v.p) || 0, dur: (v && v.d) || 0, t: (v && v.t) || 0 };
     }
 
     function saveResume() {
@@ -2132,7 +2615,6 @@ var App = (function () {
         }
         if (!last) return null;
         if (!last.done) return last;
-        /* последняя открытая досмотрена — берём следующую по порядку */
         for (var k = 0; k < seasons.length; k++) {
             var list = seasons[k].episodes || [];
             for (var m = 0; m < list.length; m++) {
@@ -2191,18 +2673,7 @@ var App = (function () {
         } else {
             UI.toast(msg || T('err.stream'), true, 'top', 9000);
         }
-        /* канал мог не завестись, но архив у него есть — определяем всё равно */
-        var lt = state.lastLiveTry;
-        if (lt && lt.list && Date.now() - lt.at < 60000) {
-            for (var i = 0; i < lt.list.length; i++) {
-                if (String(lt.list[i].id) === String(lt.id)) {
-                    probeCatchup(lt.list[i]).then(function (ok) {
-                        if (ok && window.UI && window.UI.repaintArcDots) window.UI.repaintArcDots();
-                    }, function () {});
-                    break;
-                }
-            }
-        }
+        /* Ошибка эфира не запускает скрытую проверку архива. */
     }
 
     function playVariants(variants, opts) {
@@ -2215,6 +2686,7 @@ var App = (function () {
 
         function open(url) {
             if (token !== state.playToken) return;
+            if (U.log) U.log('I', opts.live ? 'live' : 'player', 'open ' + U.safeUrl(url));
             window.Player.play(url, {
                 live: opts.live,
                 startAt: opts.startAt || 0,
@@ -2227,11 +2699,13 @@ var App = (function () {
                 onError: function (msg) {
                     if (token !== state.playToken) return;
                     if (msg) lastMsg = msg;
+                    if (U.log) U.log('E', opts.live ? 'live' : 'player', String(msg || 'playback error'));
                     attempt();
                 }
             }).then(function () {
                 /* поток открылся — прошлые неудачи больше не считаем */
                 if (token === state.playToken) {
+                    if (U.log) U.log('I', opts.live ? 'live' : 'player', 'opened');
                     state.failCount = 0;
                     state.failAt = 0;
                 }
@@ -2268,6 +2742,7 @@ var App = (function () {
 
     function playLive(channel, list) {
         if (!channel) return;
+        refreshEpgIfStale(false);
         state.catchupCtx = null;
         var liveItems = (list && list.length ? list : items('live')) || [];
         state.liveCtx = { list: liveItems, id: channel.id };
@@ -2280,19 +2755,8 @@ var App = (function () {
         }
         UI.openPlayer(channel.name, '', { icon: channel.icon, live: true, audio: isAudioChannel(channel) });
         playVariants(variants, { live: true });
-        /* Архив греем только если канал продержался пару секунд: при
-           быстром переключении пультом запросы не плодятся. */
-        setTimeout(function () {
-            if (!state.now || !state.now.live || !state.liveCtx ||
-                String(state.liveCtx.id) !== String(channel.id)) return;
-            warmChannelEpg(channel);
-            /* плейлист мог умолчать про архив — спрашиваем сервер сами */
-            probeCatchup(channel).then(function (ok) {
-                if (ok && window.UI && window.UI.repaintArcDots) {
-                    window.UI.repaintArcDots();
-                }
-            }, function () {});
-        }, 2000);
+        /* Глубокий EPG и utc/lutc не проверяем при обычном просмотре.
+           timeshift из M3U достаточен; сеть трогаем при открытии архива. */
         function paintLiveOsd(list2) {
             if (!state.now || !state.now.live || !state.liveCtx ||
                 String(state.liveCtx.id) !== String(channel.id)) return false;
@@ -2300,6 +2764,10 @@ var App = (function () {
             if (nn.now) { UI.setPlayerNow(nn.now.title, nn.now.stop, nn.now.start); return true; }
             if (nn.next) {
                 UI.setPlayerSoon(T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title);
+                return true;
+            }
+            if (list2 && list2[0]) {
+                UI.setPlayerNow(list2[0].title, list2[0].stop, list2[0].start);
                 return true;
             }
             return false;
@@ -2318,15 +2786,8 @@ var App = (function () {
                 if (window.UI && UI.paintChannelRowEpg) UI.paintChannelRowEpg(channel.id, list2);
                 return;
             }
-            return epgDeepFor(channel).then(function (deepList) {
-                if (deepList && deepList.length) {
-                    state.epgCache[channelKey(channel)] = { at: Date.now(), list: deepList };
-                    if (paintLiveOsd(deepList)) osdPainted = true;
-                    if (window.UI && UI.paintChannelRowEpg) UI.paintChannelRowEpg(channel.id, deepList);
-                    return;
-                }
-                if (!osdPainted) UI.setPlayerNow('', 0);
-            });
+            /* Пустой now/next не является поводом загружать 14-дневный архив. */
+            if (!osdPainted) UI.setPlayerNow('', 0);
         }).catch(function () {
             if (!osdPainted && state.now && state.now.live && state.liveCtx &&
                 String(state.liveCtx.id) === String(channel.id)) UI.setPlayerNow('', 0);
@@ -2345,8 +2806,6 @@ var App = (function () {
         return /\b(?:radio|радио|mp3|audio)\b/i.test(tag);
     }
 
-    /* Адреса потока для фильма/серии: провайдер может предложить запасные
-       (Media24: поток в корне хоста и под /json/c) — при ошибке пробуем следующий. */
     function playVariantsFor(item) {
         var v = state.provider && state.provider.streamVariants ? state.provider.streamVariants(item) : null;
         if (!v || !v.length) v = [state.provider.streamUrl(item)];
@@ -2397,53 +2856,28 @@ var App = (function () {
         }, function () { return ''; });
     }
 
-    function countExtinf(s) {
-        if (!s) return 0;
-        var m = s.match(/#EXTINF:/g);
-        return m ? m.length : 0;
-    }
-
     /* Сервер без архива часто игнорирует utc/lutc и отдаёт live-master.
-       Архив узнаём по VOD/EVENT/ENDLIST, по дочернему index-/archive-/dvr-/timeshift
-       плейлисту или по сдвигу последовательности сегментов относительно live. */
+       Архив узнаём по VOD/ENDLIST или по дочернему index-…/dvr-… плейлисту. */
     function looksArchive(text, liveText) {
         if (!text || text.indexOf('#EXTM3U') < 0) return false;
         if (liveText && text === liveText) return false;
-        if (/#EXT-X-PLAYLIST-TYPE:\s*(?:VOD|EVENT)\b/i.test(text)) return true;
+        if (text.indexOf('#EXT-X-PLAYLIST-TYPE:VOD') >= 0) return true;
+        if (text.indexOf('#EXT-X-PLAYLIST-TYPE:EVENT') >= 0) return true;
         if (text.indexOf('#EXT-X-ENDLIST') >= 0) return true;
         if (text.indexOf('#EXT-X-STREAM-INF') >= 0) {
-            var m = /^([^\r\n#]+)$/mi.exec(text.replace(/^#.*$/gm, '').replace(/^\s+/gm, ''));
-            var child = m ? m[1] : '';
-            if (/(?:index|mono|video|archive|dvr|timeshift)[-_]|\/(?:arch|archive|dvr|timeshift)\/|[?&](?:utc|lutc|start|from|offset|timestamp)=/i.test(child)) {
-                return true;
-            }
-            if (liveText && liveText.indexOf('#EXT-X-STREAM-INF') >= 0) {
-                var lm = /^([^\r\n#]+)$/mi.exec(liveText.replace(/^#.*$/gm, '').replace(/^\s+/gm, ''));
-                if (child && lm && lm[1] && child.split('?')[0] !== lm[1].split('?')[0]) return true;
-            }
-            return false;
+            var m = /^([^\r\n#]+\.m3u8[^\r\n]*)$/mi.exec(text);
+            return !!(m && /index-|dvr-|[?&](utc|start|from)=/i.test(m[1]));
         }
         /* Сервер отдал медиаплейлист напрямую (без master): архив отличаем
-           от эфира по архивным путям сегментов, дате в пути (Flussonic YYYY/MM/DD),
-           большому окну сегментов или заметному отличию MEDIA-SEQUENCE от live. */
+           от эфира по media-sequence 0 и сегментам на архивном пути —
+           /arch/, dvr, timeshift или с utc/lutc в адресе. */
         if (text.indexOf('#EXTINF:') >= 0) {
-            var seg = /(?:https?:)?\/\/[^\s"'<>]+\/arch\/|\/(?:arch|archive|dvr|timeshift)\/|[?&](?:utc|lutc|start|from|offset)=|\b20\d\d\/\d\d\/\d\d\/\d\d\//i.test(text);
-            if (seg) {
-                if (!liveText || liveText.indexOf('#EXTINF:') < 0) return true;
-                var firstSeg = /^([^\r\n#]+\.(?:ts|m4s|aac|mp4)[^\r\n]*)$/mi.exec(text);
-                var liveFirstSeg = /^([^\r\n#]+\.(?:ts|m4s|aac|mp4)[^\r\n]*)$/mi.exec(liveText);
-                if (!firstSeg || !liveFirstSeg || firstSeg[1] !== liveFirstSeg[1]) return true;
-            }
             var seq = /#EXT-X-MEDIA-SEQUENCE:\s*(\d+)/.exec(text);
             if (!seq) return false;
-            var seqNum = parseInt(seq[1], 10);
-            var liveSeq = liveText ? /#EXT-X-MEDIA-SEQUENCE:\s*(\d+)/.exec(liveText) : null;
-            if (liveSeq && Math.abs(seqNum - parseInt(liveSeq[1], 10)) > 12) return true;
-            var cnt = countExtinf(text);
-            var liveCnt = countExtinf(liveText);
-            if (cnt >= 20 && (!liveCnt || cnt > liveCnt * 2 + 6)) return true;
+            var seg = /(?:https?:)?\/\/[^\s"'<>]+\/arch\/|\/(?:arch|dvr|timeshift)\/|[?&](?:utc|lutc)=/i.test(text);
+            if (seg) return true;
             var liveMedia = liveText && liveText.indexOf('#EXTINF:') >= 0;
-            return seqNum === 0 && !liveMedia;
+            return parseInt(seq[1], 10) === 0 && !liveMedia;
         }
         return false;
     }
@@ -2452,16 +2886,13 @@ var App = (function () {
         vars = vars && vars.length ? vars : (state.provider.catchupVariants(channel, prog) || []);
         if (!vars.length) return Promise.resolve('');
         var liveUrl = state.provider.kind === 'm3u' ? state.provider.streamUrl(channel) : '';
-        var canProbeLive = state.provider.kind === 'm3u' && liveUrl && !/\.ts(\?|$)/i.test(liveUrl);
-        var liveProbe = canProbeLive ? fetchText(liveUrl, 5000) : Promise.resolve('');
+        var liveProbe = /\.m3u8?(\?|$)/i.test(liveUrl) ? fetchText(liveUrl, 5000) : Promise.resolve('');
         return liveProbe.then(function (liveText) {
-            var liveIsHls = liveText && liveText.indexOf('#EXTM3U') >= 0;
             var i = 0, any = false;
             function next() {
                 if (i >= vars.length) return any ? '' : (vars[0] || '');
                 var url = vars[i++];
-                var shouldProbe = /\.m3u8?(\?|$)/i.test(url) || (liveIsHls && !/\.ts(\?|$)/i.test(url));
-                if (!shouldProbe) return url;
+                if (!/\.m3u8?(\?|$)/i.test(url)) return url;
                 return fetchText(url, 6000).then(function (text) {
                     if (text) any = true;
                     if (looksArchive(text, liveText)) return url;
@@ -2558,10 +2989,13 @@ var App = (function () {
 
     /* Архив догнал эфир: меняем поток молча, без плашки и без паузы
        интерфейса — зритель просто продолжает смотреть канал. */
-    function catchupBackLive(channel, ctx) {
+    function catchupBackLive(channel, ctx, reason, reachedLive) {
         if (!ctx || state.now !== ctx.now) return;
+        if (U.log) U.log('I', 'archive', 'return live · ' + (reason || 'archive edge') +
+            ' · ' + ((channel && channel.name) || 'channel'));
         state.catchupCtx = null;
         playLive(channel, ctx.list);
+        if (reachedLive) setTimeout(function () { UI.toast(T('toast.reachedLive')); }, 300);
     }
 
     /* На части IPTV-серверов (Flussonic/Nimble/M3U с ?utc=… или .ts) Tizen AVPlay
@@ -2574,13 +3008,13 @@ var App = (function () {
         return !!(state.now && state.now.catchup && state.catchupCtx && state.catchupCtx.channel && state.catchupCtx.prog);
     }
 
-    /* HLS-архив нередко начинает позицию не с нуля, а с временной метки
-       первого сегмента. Запоминаем стартовую позицию открытого потока и
-       вычитаем её, чтобы шкала прогресса и склейка передач были точными. */
+    /* HLS-архив на Samsung нередко начинает native position не с нуля, а с
+       временной метки первого сегмента (например, 22 секунды). Для интерфейса
+       это не просмотренное время: запоминаем стартовое значение каждого
+       заново открытого архивного потока и вычитаем его. */
     function catchupStreamPosition(ctx) {
         var raw = window.Player.position ? (window.Player.position() || 0) : 0;
         if (!state.provider || state.provider.kind !== 'm3u') return raw;
-        if (!window.Player.isActive || !window.Player.isActive()) return 0;
         if (ctx.playerBasePosition === undefined || ctx.playerBasePosition === null) {
             ctx.playerBasePosition = raw;
         }
@@ -2591,6 +3025,17 @@ var App = (function () {
         var ctx = state.catchupCtx;
         if (!isCatchupPlaying()) return null;
         var prog = ctx.prog;
+        /* Пока пользователь быстро нажимает перемотку, старый поток ещё играет
+           до окончания debounce (550 мс). Его onTick раньше перерисовывал полосу
+           старой позицией, из-за чего она прыгала назад-вперёд. В этот короткий
+           период показываем уже выбранную целевую позицию. */
+        if (ctx.pendingAbs !== undefined && ctx.pendingAbs !== null) {
+            return {
+                position: Math.max(0, Math.min(prog.stop - prog.start, ctx.pendingAbs - prog.start)),
+                duration: Math.max(0, prog.stop - prog.start),
+                nativeSeekable: false
+            };
+        }
         var startAbs = ctx.startAbs || prog.start;
         var relPos = catchupStreamPosition(ctx);
         var nativeDur = window.Player.duration ? (window.Player.duration() || 0) : 0;
@@ -2603,8 +3048,10 @@ var App = (function () {
         return {
             position: useVirtual ? (offsetInProg + relPos) : relPos,
             duration: useVirtual ? progDur : nativeDur,
-            /* Для M3U-архива всегда перематываем серверной временной меткой (?utc=… / index-…),
-               так как HLS-окно архива у многих провайдеров растёт или режется сервером. */
+            /* M3U-архивы часто притворяются обычным VOD и сообщают duration,
+               но Samsung AVPlay игнорирует seekTo для такого HLS. Для M3U
+               всегда перематываем серверной временной меткой; нативный seek
+               оставляем Xtream/VOD, где это действительно файл. */
             nativeSeekable: state.provider && state.provider.kind !== 'm3u' &&
                 !ctx.serverSeeked && nativeDur > 10000
         };
@@ -2642,6 +3089,8 @@ var App = (function () {
         }
         ctx.pendingAbs = nextAbs;
         ctx.serverSeeked = true;
+        if (U.log) U.log('I', 'archive', 'seek ' + (deltaMs >= 0 ? '+' : '') +
+            Math.round(deltaMs / 1000) + 's · target ' + new Date(nextAbs).toISOString());
         ctx.lastEdge = 0; /* сброс защиты от обрыва, чтобы откат назад не считался сбоем */
         var progDur = Math.max(1000, (ctx.prog.stop || 0) - (ctx.prog.start || 0));
         UI.updatePlayerProgress({
@@ -2657,7 +3106,7 @@ var App = (function () {
             ctx.pendingAbs = null;
             if (targetAbs === undefined || targetAbs === null) return;
             if (targetAbs >= Date.now() - 5000) {
-                catchupBackLive(ctx.channel, ctx);
+                catchupBackLive(ctx.channel, ctx, 'seek reached live', true);
                 return;
             }
             playCatchupFast(ctx.channel, ctx.prog, targetAbs, ctx);
@@ -2674,16 +3123,23 @@ var App = (function () {
         var changed = !ctx.prog || ctx.prog.start !== prog.start;
         ctx.prog = prog;
         ctx.startAbs = start;
+        ctx.requestStop = stop;
         ctx.playerBasePosition = null;
         if (start > prog.start + 2000) ctx.serverSeeked = true;
         var target = { start: start, stop: stop, title: prog.title, desc: prog.desc };
         var links = catchupLinks(channel, target, ctx);
-        if (!links.length) { catchupBackLive(channel, ctx); return; }
+        if (U.log) U.log('I', 'archive', 'open · ' + (channel.name || 'channel') + ' · ' +
+            (prog.title || 'programme') + ' · ' + new Date(start).toISOString() +
+            '…' + new Date(stop).toISOString() + ' · variants=' + links.length);
+        if (!links.length) { catchupBackLive(channel, ctx, 'no variants'); return; }
         if (changed) UI.setPlayerNow(prog.title, prog.stop, prog.start);
         playVariants(links, {
             live: false,
             onEnd: continueCatchup,
-            onFail: function () { catchupBackLive(channel, ctx); }
+            onFail: function () {
+                if (U.log) U.log('E', 'archive', 'all stream variants failed');
+                catchupBackLive(channel, ctx, 'stream failure');
+            }
         });
     }
 
@@ -2698,9 +3154,12 @@ var App = (function () {
         var end = Math.min(prog.stop, Date.now());
         var target = { start: start, stop: end, title: prog.title, desc: prog.desc };
         var vars = state.provider.catchupVariants(channel, target) || [];
+        if (U.log) U.log('I', 'archive', 'select · ' + (channel.name || 'channel') + ' · ' +
+            (prog.title || 'programme') + ' · ' + new Date(start).toISOString() +
+            '…' + new Date(end).toISOString() + ' · variants=' + vars.length);
         state.catchupCtx = {
             channel: channel, prog: prog, list: liveItems, now: now, startAbs: start,
-            schedule: schedule || null, varIdx: -1, playerBasePosition: null
+            requestStop: end, schedule: schedule || null, varIdx: -1, playerBasePosition: null
         };
         if (!silent) {
             UI.openPlayer(channel.name,
@@ -2720,7 +3179,18 @@ var App = (function () {
                 return;
             }
             state.catchupCtx.varIdx = vars.indexOf(url);
-            playVariants([url], { live: false, onEnd: continueCatchup });
+            if (U.log) U.log('I', 'archive', 'variant=' + state.catchupCtx.varIdx + ' selected');
+            /* После предварительной проверки выбран только один URL. Если
+               AVPlay потеряет его позже, обязательно возвращаемся в эфир,
+               иначе экран остаётся в архивном режиме без активного потока. */
+            playVariants([url], {
+                live: false,
+                onEnd: continueCatchup,
+                onFail: function () {
+                    if (U.log) U.log('E', 'archive', 'selected stream failed');
+                    catchupBackLive(channel, state.catchupCtx, 'selected stream failure');
+                }
+            });
         });
     }
 
@@ -2734,10 +3204,18 @@ var App = (function () {
         if (!ctx || !ctx.now || state.now !== ctx.now) { stopPlayer(); return; }
         var ch = ctx.channel;
         var prog = ctx.prog;
+        /* lastPosition у HLS содержит ту же сегментную базу (те самые лишние
+           10–30 секунд), поэтому край считаем по нормализованной позиции. */
         var playedRaw = window.Player.lastPosition ? window.Player.lastPosition() : 0;
         var played = (state.provider && state.provider.kind === 'm3u')
             ? Math.max(0, playedRaw - (ctx.playerBasePosition || 0)) : playedRaw;
-        var edge = (ctx.startAbs || prog.start) + played;
+        /* onstreamcompleted означает, что сервер отдал весь запрошенный нами
+           диапазон. Для растущего архива это надёжнее native position: Tizen
+           иногда возвращает сегментную базу и после вычитания получается ноль,
+           из-за чего продолжение ошибочно открывалось снова с начала передачи. */
+        var measuredEdge = (ctx.startAbs || prog.start) + played;
+        var edge = ctx.requestStop && ctx.requestStop > measuredEdge
+            ? ctx.requestStop : measuredEdge;
         var nowTs = Date.now();
 
         /* Поток оборвался там же, где начался: дальше не крутим один и тот
@@ -2751,7 +3229,7 @@ var App = (function () {
             playCatchupFast(ch, prog, edge, ctx);
             return;
         }
-        if (edge >= nowTs - 5000) { catchupBackLive(ch, ctx); return; }
+        if (edge >= nowTs - 5000) { catchupBackLive(ch, ctx, 'archive reached live', true); return; }
 
         var next = nextProgram(ctx, prog.stop);
         if (next && edge > next.stop + 1000) {
@@ -2760,6 +3238,19 @@ var App = (function () {
         }
         if (next && next.start <= nowTs + 60000) {
             playCatchupFast(ch, next, Math.max(next.start, edge), ctx);
+            return;
+        }
+        /* У канала с архивом может совсем не быть EPG. Тогда продолжаем
+           непрерывную временную сетку по 30 минут, не уходя в live на границе. */
+        if (!next && prog.synthetic && edge < nowTs - 5000) {
+            var syntheticNext = {
+                start: prog.stop,
+                stop: prog.stop + 30 * 60000,
+                title: T('epg.noData'), desc: '', synthetic: true
+            };
+            if (!ctx.schedule) ctx.schedule = [];
+            ctx.schedule.push(syntheticNext);
+            playCatchupFast(ch, syntheticNext, Math.max(syntheticNext.start, edge), ctx);
             return;
         }
         /* Сетка из открытого гида кончилась — один раз перечитываем EPG,
@@ -2822,8 +3313,17 @@ var App = (function () {
         var ch = liveChannel();
         if (!ch || !canCatchup(ch)) return false;
         epgFor(ch).then(function (list) {
-            var nn = EPG.nowNext(list, Date.now());
+            var nowTs = Date.now();
+            var nn = EPG.nowNext(list, nowTs);
             if (nn.now) playCatchup(ch, nn.now, 0, null, false, list);
+            else {
+                /* Архив может существовать без EPG. В таком случае кнопка PLAY
+                   запускает текущий условный получасовой интервал с начала. */
+                var step = 30 * 60000;
+                var start = Math.floor(nowTs / step) * step;
+                var slot = { start: start, stop: start + step, title: T('epg.noData'), desc: '', synthetic: true };
+                playCatchup(ch, slot, 0, null, false, [slot]);
+            }
         });
         return true;
     }
@@ -3152,14 +3652,29 @@ var App = (function () {
     function openUpdate() {
         var version = updateVersion();
         function manual() { UI.toast(T('update.manual', { v: version })); }
-        var url = state.updateUrl || U.storageGet('updateUrl', '');
-        if (window.AndrozonNative && window.AndrozonNative.installUpdate &&
-            /^https?:\/\//i.test(url) &&
-            (/\.apk(\?|$)/i.test(url) || url.indexOf('/apk/') >= 0)) {
-            try {
-                window.AndrozonNative.installUpdate(url);
-                return;
-            } catch (eUpd) {}
+        var base = String((window.ANDROZON && window.ANDROZON.portal) || '').replace(/\/+$/, '');
+        var url = String(state.updateUrl || U.storageGet('updateUrl', '') || '').replace(/^\s+|\s+$/g, '');
+        if (url && !/^https?:\/\//i.test(url) && base) {
+            url = base + (url.charAt(0) === '/' ? '' : '/apk/') + url;
+        }
+        if (window.AndrozonNative && window.AndrozonNative.installUpdate) {
+            var apkTarget = url;
+            if (!apkTarget || /\.wgt(\?|$)/i.test(apkTarget) || !/^https?:\/\//i.test(apkTarget)) {
+                apkTarget = base ? (base + '/apk/?download=1') : '';
+            }
+            if (apkTarget) {
+                try {
+                    if (window.AZDiag && window.AZDiag.log) {
+                        window.AZDiag.log('UPDATER', 'openUpdate -> installUpdate(' + apkTarget + ')');
+                    }
+                    window.AndrozonNative.installUpdate(apkTarget);
+                    return;
+                } catch (eUpd) {
+                    if (window.AZDiag && window.AZDiag.log) {
+                        window.AZDiag.log('UPDATER', 'installUpdate throw: ' + eUpd);
+                    }
+                }
+            }
         }
         if (!url) {
             var site = (window.ANDROZON.support && window.ANDROZON.support.site) || '';
@@ -3218,9 +3733,8 @@ var App = (function () {
         state.checking = false;
         resetData();
         UI.boot();
-        /* На Android перезагружаем страницу через MainActivity.reloadWebApp
-           (закрывает ExoPlayer и вызывает webView.loadUrl сохранённым профилем);
-           мягкий таймер подстраховывает браузер и тестовую среду. */
+        /* если навигация на index.html не сработает — через секунду
+           запускаем приложение внутри текущей страницы */
         var soft = setTimeout(function () { start(); }, 1200);
         if (window.AndrozonNative && window.AndrozonNative.reloadApp) {
             try { window.AndrozonNative.reloadApp(); return; } catch (e0) {}
@@ -3270,14 +3784,14 @@ var App = (function () {
                 window.Player.togglePause();
             }
             if (!document.hidden) {
-                /* Телевизор/телефон мог висеть в фоне, пока клиент менял плейлист
-                   на портале: сбрасываем TTL каталога и сразу опрашиваем портал. */
+                /* Телевизор мог сутками висеть в фоне: каталог считаем
+                   устаревшим, вкладка видеотеки перечитает его при входе. */
                 state.libAt.movies = 0;
                 state.libAt.series = 0;
-                if (state.pollTimer) {
-                    state.nextCheck = 0;
-                    checkConfig(false);
-                }
+                /* JS timers are suspended while Samsung TV is off/backgrounded.
+                   Refresh EPG immediately on wake instead of waiting for the
+                   user to reload the whole playlist. */
+                refreshEpgIfStale(false);
             }
         });
     }
@@ -3304,6 +3818,10 @@ var App = (function () {
         epgFor: epgFor,
         epgCached: function (ch) {
             if (!ch) return null;
+            if (ch.compactEpg && ch.compactEpg.length &&
+                Date.now() - Number(ch.compactEpgAt || 0) < EPG_TTL) return ch.compactEpg;
+            var stable = state.epgNowById[String(ch.epgId || '')];
+            if (stable && stable.list && Date.now() - stable.at < EPG_TTL) return stable.list;
             var key = channelKey(ch);
             var hit = state.epgCache[key];
             if (hit && hit.list && hit.list.length && Date.now() - hit.at < EPG_TTL) return hit.list;

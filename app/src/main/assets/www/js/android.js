@@ -43,11 +43,654 @@
        ставим на DOMContentLoaded — app.js инициализируется позже в том же цикле. */
     document.addEventListener('DOMContentLoaded', function () {
         try {
+            if (document.body) {
+                document.body.classList.add(IS_TV ? 'az-tv' : 'az-touch');
+            }
             var v = B.appVersion();
             if (v && window.ANDROZON) window.ANDROZON.version = v;
             if (window.ANDROZON) window.ANDROZON.platform = 'android';
         } catch (e) {}
     });
+
+    /* ================= бортовой самописец (FlightRecorder JS) ================= */
+
+    function dlog(tag, msg) {
+        try {
+            if (B && B.diagLog) B.diagLog(String(tag || 'JS'), String(msg == null ? '' : msg));
+        } catch (e) {}
+    }
+
+    function maskUrl(u) {
+        if (!u) return '';
+        return String(u)
+            .replace(/([?&](?:password|pass|pwd|token)=)[^&#\s]*/gi, '$1***')
+            .replace(/(https?:\/\/[^\/:@\s]+:)[^@\/\s]+@/gi, '$1***@');
+    }
+
+    var DIAG_TEXT = {
+        ru: {
+            exporting: 'Сохранение лога диагностики…',
+            ok: 'Лог сохранён: {where}',
+            err: 'Не удалось сохранить лог',
+            hasFreeze: 'Зафиксирован дамп прошлого сбоя/зависания',
+            modalTitle: 'Журнал диагностики готов',
+            modalSub: 'Скачайте файл .txt на телефон по Wi-Fi или заберите из папки Download',
+            wifiHint: 'Наведите камеру телефона на QR-код или откройте этот адрес в браузере телефона / компьютера (в той же сети Wi-Fi):',
+            noWifi: 'Локальная сеть Wi-Fi/LAN не обнаружена — используйте путь к файлу ниже.',
+            pathLabel: 'Файл сохранён в памяти устройства:',
+            srvLabel: 'Копия на сервере: #',
+            rhead: 'Сводка ошибок и последние строки сеанса:',
+            fhintTv: '▲ ▼ — прокрутка лога · OK или BACK — закрыть окно',
+            fhintTouch: 'Прокрутите лог пальцем или отправьте файл кнопкой «Поделиться»',
+            shareBtn: 'Поделиться файлом',
+            closeBtn: 'Закрыть',
+            backBtn: '← Назад'
+        },
+        de: {
+            exporting: 'Diagnoseprotokoll wird gespeichert…',
+            ok: 'Protokoll gespeichert: {where}',
+            err: 'Protokoll konnte nicht gespeichert werden',
+            hasFreeze: 'Absturz-/Hänger-Dump vorhanden',
+            modalTitle: 'Diagnoseprotokoll bereit',
+            modalSub: 'Laden Sie die .txt-Datei per WLAN aufs Handy oder aus dem Ordner Download',
+            wifiHint: 'QR-Code mit der Handykamera scannen oder diese Adresse im Browser öffnen (gleiches WLAN):',
+            noWifi: 'Kein lokales WLAN/LAN erkannt — nutzen Sie den Dateipfad unten.',
+            pathLabel: 'Gespeicherte Datei auf dem Gerät:',
+            srvLabel: 'Server-Kopie: #',
+            rhead: 'Fehlerübersicht & letzte Zeilen:',
+            fhintTv: '▲ ▼ — Protokoll scrollen · OK oder BACK — schließen',
+            fhintTouch: 'Protokoll wischen oder per „Teilen“ senden',
+            shareBtn: 'Datei teilen',
+            closeBtn: 'Schließen',
+            backBtn: '← Zurück'
+        },
+        en: {
+            exporting: 'Saving diagnostic log…',
+            ok: 'Log saved: {where}',
+            err: 'Could not save diagnostic log',
+            hasFreeze: 'Previous freeze/crash dump captured',
+            modalTitle: 'Diagnostic log is ready',
+            modalSub: 'Download the .txt file to your phone over Wi-Fi or from the Download folder',
+            wifiHint: 'Scan the QR code with your phone camera or open this address in your phone/PC browser (same Wi-Fi):',
+            noWifi: 'No local Wi-Fi/LAN IP detected — use the file path below.',
+            pathLabel: 'Saved on device at:',
+            srvLabel: 'Server copy: #',
+            rhead: 'Highlights & recent session lines:',
+            fhintTv: '▲ ▼ — scroll log · OK or BACK — close',
+            fhintTouch: 'Swipe to scroll or tap Share to send the file',
+            shareBtn: 'Share file',
+            closeBtn: 'Close',
+            backBtn: '← Back'
+        }
+    };
+
+    /* Встроенный автономный генератор QR-кода (ISO/IEC 18004, Byte, ECC-L, до 134 байт → SVG) */
+    var qrSvgDataUri = (function () {
+        var VERS = [
+            null,
+            [26, 7, 1, 0],
+            [44, 10, 1, 18],
+            [70, 15, 1, 22],
+            [100, 20, 1, 26],
+            [134, 26, 1, 30],
+            [172, 18, 2, 34]
+        ];
+        var FORMAT_L_MASK0 = 0x77C4;
+        var EXP = new Array(512), LOG = new Array(256);
+        (function () {
+            var x = 1, i;
+            for (i = 0; i < 255; i++) {
+                EXP[i] = x;
+                LOG[x] = i;
+                x <<= 1;
+                if (x & 256) x ^= 0x11d;
+            }
+            for (i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+        })();
+
+        function gfMul(a, b) { return (a && b) ? EXP[LOG[a] + LOG[b]] : 0; }
+
+        function rsEncode(data, ecLen) {
+            var gen = [1], i, j;
+            for (i = 0; i < ecLen; i++) {
+                var next = new Array(gen.length + 1);
+                for (j = 0; j < next.length; j++) next[j] = 0;
+                for (j = 0; j < gen.length; j++) {
+                    next[j] ^= gen[j];
+                    next[j + 1] ^= gfMul(gen[j], EXP[i]);
+                }
+                gen = next;
+            }
+            var rem = new Array(ecLen);
+            for (i = 0; i < ecLen; i++) rem[i] = 0;
+            for (i = 0; i < data.length; i++) {
+                var factor = data[i] ^ rem.shift();
+                rem.push(0);
+                for (j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+            }
+            return rem;
+        }
+
+        function utf8Bytes(str) {
+            var s = unescape(encodeURIComponent(String(str || '')));
+            var out = [];
+            for (var i = 0; i < s.length; i++) out.push(s.charCodeAt(i) & 255);
+            return out;
+        }
+
+        return function (text) {
+            var bytes = utf8Bytes(text);
+            if (!bytes.length) return '';
+            var ver = 0, spec = null;
+            for (var v = 1; v <= 6; v++) {
+                var dataCap = VERS[v][0] - VERS[v][1] * VERS[v][2];
+                if (bytes.length + 2 <= dataCap) { ver = v; spec = VERS[v]; break; }
+            }
+            if (!spec) return '';
+            var totalCw = spec[0], ecLen = spec[1], blocks = spec[2], align = spec[3];
+            var dataCw = totalCw - ecLen * blocks;
+
+            var bits = [];
+            function pushBits(val, len) {
+                for (var b = len - 1; b >= 0; b--) bits.push((val >>> b) & 1);
+            }
+            pushBits(4, 4);
+            pushBits(bytes.length, 8);
+            for (var bi = 0; bi < bytes.length; bi++) pushBits(bytes[bi], 8);
+            var maxBits = dataCw * 8;
+            pushBits(0, Math.min(4, maxBits - bits.length));
+            while (bits.length % 8 !== 0) bits.push(0);
+            var pads = [0xEC, 0x11], pi = 0;
+            while (bits.length < maxBits) { pushBits(pads[pi & 1], 8); pi++; }
+
+            var data = [];
+            for (var ci = 0; ci < dataCw; ci++) {
+                var byteVal = 0;
+                for (var bit = 0; bit < 8; bit++) byteVal = (byteVal << 1) | bits[ci * 8 + bit];
+                data.push(byteVal);
+            }
+
+            var codewords = [];
+            if (blocks === 1) {
+                codewords = data.concat(rsEncode(data, ecLen));
+            } else {
+                var half = dataCw / 2;
+                var d1 = data.slice(0, half), d2 = data.slice(half);
+                var e1 = rsEncode(d1, ecLen), e2 = rsEncode(d2, ecLen);
+                for (var k = 0; k < half; k++) codewords.push(d1[k], d2[k]);
+                for (var ek = 0; ek < ecLen; ek++) codewords.push(e1[ek], e2[ek]);
+            }
+
+            var size = ver * 4 + 17;
+            var mod = [], isFunc = [];
+            for (var r = 0; r < size; r++) {
+                mod[r] = new Array(size);
+                isFunc[r] = new Array(size);
+            }
+            function setF(r2, c2, dark) {
+                if (r2 < 0 || c2 < 0 || r2 >= size || c2 >= size) return;
+                mod[r2][c2] = !!dark;
+                isFunc[r2][c2] = true;
+            }
+            function finder(r0, c0) {
+                for (var dy = -1; dy <= 7; dy++) {
+                    for (var dx = -1; dx <= 7; dx++) {
+                        var dist = Math.max(Math.abs(dx - 3), Math.abs(dy - 3));
+                        setF(r0 + dy, c0 + dx, dist !== 2 && dist !== 4);
+                    }
+                }
+            }
+            finder(0, 0);
+            finder(0, size - 7);
+            finder(size - 7, 0);
+            for (var t = 8; t < size - 8; t++) {
+                setF(6, t, t % 2 === 0);
+                setF(t, 6, t % 2 === 0);
+            }
+            if (align > 0) {
+                for (var ay = -2; ay <= 2; ay++) {
+                    for (var ax = -2; ax <= 2; ax++) {
+                        setF(align + ay, align + ax, Math.max(Math.abs(ax), Math.abs(ay)) !== 1);
+                    }
+                }
+            }
+            setF(size - 8, 8, true);
+
+            for (var fi = 0; fi < 15; fi++) {
+                var fbit = ((FORMAT_L_MASK0 >>> fi) & 1) === 1;
+                if (fi < 6) setF(fi, 8, fbit);
+                else if (fi < 8) setF(fi + 1, 8, fbit);
+                else if (fi === 8) setF(8, 7, fbit);
+                else setF(8, 14 - fi, fbit);
+                if (fi < 8) setF(8, size - 1 - fi, fbit);
+                else setF(size - 15 + fi, 8, fbit);
+            }
+
+            var allBits = [];
+            for (var wi = 0; wi < codewords.length; wi++) {
+                for (var wb = 7; wb >= 0; wb--) allBits.push((codewords[wi] >>> wb) & 1);
+            }
+            var bitIdx = 0, upward = true;
+            for (var right = size - 1; right >= 1; right -= 2) {
+                if (right === 6) right = 5;
+                for (var vert = 0; vert < size; vert++) {
+                    var row = upward ? (size - 1 - vert) : vert;
+                    for (var j2 = 0; j2 < 2; j2++) {
+                        var col = right - j2;
+                        if (!isFunc[row][col]) {
+                            var dk = bitIdx < allBits.length ? (allBits[bitIdx++] === 1) : false;
+                            if ((row + col) % 2 === 0) dk = !dk;
+                            mod[row][col] = dk;
+                        }
+                    }
+                }
+                upward = !upward;
+            }
+
+            var pad = 3, dim = size + pad * 2, d = [];
+            for (var y = 0; y < size; y++) {
+                for (var x = 0; x < size; x++) {
+                    if (mod[y][x]) d.push('M' + (x + pad) + ',' + (y + pad) + 'h1v1h-1z');
+                }
+            }
+            var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" shape-rendering="crispEdges">' +
+                '<rect width="' + dim + '" height="' + dim + '" fill="#fff"/>' +
+                '<path d="' + d.join('') + '" fill="#000"/></svg>';
+            return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+        };
+    })();
+
+    var logModalEl = null;
+    var logModalOpen = false;
+    var logModalBtnIdx = 0;
+    var logModalBtns = [];
+    var logModalPre = null;
+
+    function closeLogModal() {
+        if (!logModalOpen) return;
+        logModalOpen = false;
+        if (logModalEl) logModalEl.className = '';
+        try { if (B && B.stopLogServer) B.stopLogServer(); } catch (e) {}
+    }
+
+    function focusLogModalBtn(idx) {
+        if (!logModalBtns.length) return;
+        logModalBtnIdx = Math.max(0, Math.min(logModalBtns.length - 1, idx));
+        for (var i = 0; i < logModalBtns.length; i++) {
+            logModalBtns[i].el.className = 'az-log-btn' +
+                (logModalBtns[i].primary ? ' primary' : '') +
+                (i === logModalBtnIdx ? ' focused' : '');
+        }
+    }
+
+    function openLogModal(info) {
+        var dt = pick(DIAG_TEXT);
+        var appRoot = document.getElementById('app') || document.body;
+        if (!logModalEl) {
+            logModalEl = document.createElement('div');
+            logModalEl.id = 'az-log-modal';
+            logModalEl.addEventListener('click', function (ev) {
+                if (ev.target === logModalEl) closeLogModal();
+            });
+            appRoot.appendChild(logModalEl);
+        }
+        while (logModalEl.firstChild) logModalEl.removeChild(logModalEl.firstChild);
+        logModalBtns = [];
+
+        var panel = document.createElement('div');
+        panel.className = 'az-log-panel';
+
+        var head = document.createElement('div');
+        head.className = 'az-log-head';
+        var hLeft = document.createElement('div');
+        var title = document.createElement('div');
+        title.className = 'az-log-title';
+        title.textContent = dt.modalTitle;
+        var sub = document.createElement('div');
+        sub.className = 'az-log-sub';
+        sub.textContent = dt.modalSub;
+        hLeft.appendChild(title);
+        hLeft.appendChild(sub);
+        head.appendChild(hLeft);
+        panel.appendChild(head);
+
+        var body = document.createElement('div');
+        body.className = 'az-log-body';
+
+        var left = document.createElement('div');
+        left.className = 'az-log-left';
+
+        var qrTarget = (info && (info.dlUrl || info.lanUrl)) || '';
+        if (qrTarget) {
+            var qrUri = qrSvgDataUri(qrTarget);
+            if (qrUri) {
+                var qrImg = document.createElement('img');
+                qrImg.className = 'az-log-qr';
+                qrImg.src = qrUri;
+                qrImg.alt = qrTarget;
+                left.appendChild(qrImg);
+            }
+            var urlNode = document.createElement('div');
+            urlNode.className = 'az-log-url';
+            urlNode.textContent = info.lanUrl || qrTarget;
+            left.appendChild(urlNode);
+
+            var wHint = document.createElement('div');
+            wHint.className = 'az-log-wifi-hint';
+            wHint.textContent = dt.wifiHint;
+            left.appendChild(wHint);
+        } else {
+            var noW = document.createElement('div');
+            noW.className = 'az-log-wifi-hint';
+            noW.textContent = dt.noWifi;
+            left.appendChild(noW);
+        }
+
+        var pathBox = document.createElement('div');
+        pathBox.className = 'az-log-path-box';
+        var pLab = document.createElement('div');
+        pLab.className = 'az-log-path-label';
+        pLab.textContent = dt.pathLabel + (info && info.sizeKb ? ' (' + info.sizeKb + ' KB)' : '');
+        var pVal = document.createElement('div');
+        pVal.className = 'az-log-path-val';
+        var pText = (info && info.fullPath) || 'Download';
+        if (info && info.serverId) pText += '\n' + dt.srvLabel + info.serverId;
+        pVal.textContent = pText;
+        pathBox.appendChild(pLab);
+        pathBox.appendChild(pVal);
+        left.appendChild(pathBox);
+
+        var right = document.createElement('div');
+        right.className = 'az-log-right';
+        var rHead = document.createElement('div');
+        rHead.className = 'az-log-rhead';
+        rHead.textContent = dt.rhead;
+        logModalPre = document.createElement('pre');
+        logModalPre.className = 'az-log-pre';
+        logModalPre.textContent = (info && info.highlights) || '(OK)';
+        right.appendChild(rHead);
+        right.appendChild(logModalPre);
+
+        body.appendChild(left);
+        body.appendChild(right);
+        panel.appendChild(body);
+
+        var foot = document.createElement('div');
+        foot.className = 'az-log-foot';
+        var fHint = document.createElement('div');
+        fHint.className = 'az-log-fhint';
+        fHint.textContent = IS_TV ? dt.fhintTv : dt.fhintTouch;
+        foot.appendChild(fHint);
+
+        var btns = document.createElement('div');
+        btns.className = 'az-log-btns';
+
+        if (!IS_TV && B && B.shareExportedLog) {
+            var shareBtn = document.createElement('div');
+            shareBtn.className = 'az-log-btn primary';
+            shareBtn.textContent = dt.shareBtn;
+            shareBtn.addEventListener('click', function () {
+                try { B.shareExportedLog(); } catch (e) {}
+            });
+            btns.appendChild(shareBtn);
+            logModalBtns.push({
+                el: shareBtn,
+                primary: true,
+                run: function () { try { B.shareExportedLog(); } catch (e) {} }
+            });
+        }
+
+        var closeBtn = document.createElement('div');
+        closeBtn.className = 'az-log-btn' + (IS_TV ? ' primary' : '');
+        closeBtn.textContent = dt.closeBtn;
+        closeBtn.addEventListener('click', function () { closeLogModal(); });
+        btns.appendChild(closeBtn);
+        logModalBtns.push({
+            el: closeBtn,
+            primary: IS_TV,
+            run: function () { closeLogModal(); }
+        });
+
+        foot.appendChild(btns);
+        panel.appendChild(foot);
+        logModalEl.appendChild(panel);
+        logModalEl.className = 'show';
+        logModalOpen = true;
+        logModalOpenedAt = Date.now();
+        focusLogModalBtn(0);
+    }
+
+    var logModalOpenedAt = 0;
+
+    document.addEventListener('keydown', function (ev) {
+        if (!logModalOpen) return;
+        var c = ev.keyCode || ev.which || 0;
+        if (c === 10009 || c === 27 || c === 8) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            closeLogModal();
+            return;
+        }
+        if (c === 38) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            if (logModalPre) logModalPre.scrollTop = Math.max(0, logModalPre.scrollTop - 120);
+            return;
+        }
+        if (c === 40) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            if (logModalPre) logModalPre.scrollTop += 120;
+            return;
+        }
+        if (c === 37) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            focusLogModalBtn(logModalBtnIdx - 1);
+            return;
+        }
+        if (c === 39) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            focusLogModalBtn(logModalBtnIdx + 1);
+            return;
+        }
+        if (c === 13) {
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+            /* Защита от лишнего 6-го нажатия OK при быстром наборе 5×OK на пульте */
+            if (Date.now() - logModalOpenedAt < 650) return;
+            var b = logModalBtns[logModalBtnIdx];
+            if (b && b.run) b.run();
+        }
+    }, true);
+
+    window.AZDiag = {
+        log: dlog,
+        qrSvgDataUri: qrSvgDataUri,
+        exportLogs: function () {
+            try {
+                var portal = (window.ANDROZON && (window.ANDROZON.portal || window.ANDROZON.portalUrl)) || '';
+                if (B && B.exportDiagnostics) B.exportDiagnostics(String(portal));
+            } catch (e) {
+                dlog('JS-ERR', 'exportLogs failed: ' + (e && e.message ? e.message : e));
+            }
+        },
+        closeModal: closeLogModal,
+        hasLastFreeze: function () {
+            try { return !!(B && B.hasLastFreeze && B.hasLastFreeze()); } catch (e) { return false; }
+        }
+    };
+
+    window.__azDiagEvent = function (state, value) {
+        try {
+            var dt = pick(DIAG_TEXT);
+            if (state === 'ok_json') {
+                var info = {};
+                try { info = JSON.parse(String(value || '{}')); } catch (e0) {}
+                openLogModal(info);
+                return;
+            }
+            if (!window.UI || !window.UI.toast) return;
+            if (state === 'progress') {
+                window.UI.toast(dt.exporting);
+            } else if (state === 'ok') {
+                window.UI.toast(dt.ok.replace('{where}', String(value || 'Download')));
+            } else if (state === 'error') {
+                window.UI.toast(dt.err + (value ? ' (' + value + ')' : ''), true);
+            }
+        } catch (e) {}
+    };
+
+    /* Глобальные ошибки JS и необработанные промисы */
+    window.addEventListener('error', function (ev) {
+        try {
+            var stack = ev && ev.error && ev.error.stack ? (' | ' + String(ev.error.stack).replace(/\s+/g, ' ').substring(0, 500)) : '';
+            dlog('JS-ERR', (ev.message || 'error') + ' @ ' + (ev.filename || '?') + ':' + (ev.lineno || 0) + ':' + (ev.colno || 0) + stack);
+        } catch (e) {}
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+        try {
+            var r = ev ? ev.reason : '';
+            var msg = (r && r.stack) ? String(r.stack).replace(/\s+/g, ' ').substring(0, 500) : String(r);
+            dlog('JS-REJ', msg);
+        } catch (e) {}
+    });
+
+    /* Перехват всех сетевых запросов XMLHttpRequest: видно зависшие и долгие ответы */
+    var xhrSeq = 0;
+    var inFlightXhrs = [];
+    (function patchXhr() {
+        var XHR = window.XMLHttpRequest;
+        if (!XHR || !XHR.prototype || !XHR.prototype.open || !XHR.prototype.send || XHR.prototype.__azPatched) return;
+        XHR.prototype.__azPatched = true;
+        var origOpen = XHR.prototype.open;
+        var origSend = XHR.prototype.send;
+
+        function removeInFlight(id) {
+            for (var i = inFlightXhrs.length - 1; i >= 0; i--) {
+                if (inFlightXhrs[i].id === id) inFlightXhrs.splice(i, 1);
+            }
+        }
+
+        XHR.prototype.open = function (method, url) {
+            this.__azId = ++xhrSeq;
+            this.__azMethod = String(method || 'GET').toUpperCase();
+            this.__azUrl = maskUrl(url);
+            return origOpen.apply(this, arguments);
+        };
+
+        XHR.prototype.send = function (body) {
+            var self = this;
+            var id = self.__azId || (++xhrSeq);
+            var method = self.__azMethod || 'GET';
+            var url = self.__azUrl || '';
+            var t0 = Date.now();
+            var finished = false;
+            var bodyLen = body ? (typeof body === 'string' ? body.length : (body.byteLength || 0)) : 0;
+            inFlightXhrs.push({ id: id, m: method, u: url.substring(0, 120), t0: t0 });
+            dlog('XHR', '#' + id + ' -> ' + method + ' ' + url + (bodyLen ? ' (body=' + bodyLen + 'B)' : ''));
+
+            function done(kind) {
+                if (finished) return;
+                finished = true;
+                removeInFlight(id);
+                var dur = Date.now() - t0;
+                var st = 0;
+                var sz = 0;
+                try { st = self.status || 0; } catch (e0) {}
+                try {
+                    if (!self.responseType || self.responseType === 'text') {
+                        sz = self.responseText ? self.responseText.length : 0;
+                    } else if (self.response && self.response.byteLength != null) {
+                        sz = self.response.byteLength;
+                    }
+                } catch (e1) {}
+                dlog('XHR', '#' + id + ' <- ' + kind + ' status=' + st + ' dur=' + dur + 'ms size=' + sz + ' url=' + url);
+            }
+
+            if (typeof self.addEventListener === 'function') {
+                self.addEventListener('load', function () { done('OK'); });
+                self.addEventListener('error', function () { done('ERR'); });
+                self.addEventListener('timeout', function () { done('TIMEOUT'); });
+                self.addEventListener('abort', function () { done('ABORT'); });
+            }
+            return origSend.apply(this, arguments);
+        };
+    })();
+
+    function currentUiSnapshot() {
+        var snap = { screen: '', overlay: '', tab: '', ch: '', pState: '', pLive: false, xhr: [], dom: 0 };
+        try {
+            var st = window.UI && window.UI.state;
+            if (st) {
+                snap.screen = st.screen || '';
+                snap.overlay = st.overlay || '';
+                snap.tab = st.homeTab || '';
+                if (st.currentChannel) {
+                    snap.ch = (st.currentChannel.num || '') + ':' + String(st.currentChannel.name || '').substring(0, 40);
+                }
+            }
+            var P = window.Player;
+            if (P) {
+                var act = typeof P.isActive === 'function' ? P.isActive() : false;
+                var pau = typeof P.isPaused === 'function' ? P.isPaused() : false;
+                snap.pState = !act ? 'idle' : (pau ? 'paused' : 'playing');
+                snap.pLive = typeof P.isLive === 'function' ? !!P.isLive() : !!P.isLive;
+            }
+            var now = Date.now();
+            for (var i = 0; i < inFlightXhrs.length && i < 5; i++) {
+                var x = inFlightXhrs[i];
+                snap.xhr.push('#' + x.id + ' ' + x.m + ' ' + (now - x.t0) + 'ms ' + x.u);
+            }
+            if (document && document.getElementsByTagName) {
+                snap.dom = document.getElementsByTagName('*').length;
+            }
+        } catch (e) {}
+        return snap;
+    }
+
+    /* Детектор подвисаний цикла событий JS (>400 мс блокировки потока) + пульс для сторожа */
+    (function startJsMonitors() {
+        var lastTick = Date.now();
+        var lastHb = 0;
+        function resetLagClock() { lastTick = Date.now(); }
+        document.addEventListener('visibilitychange', resetLagClock, false);
+        window.addEventListener('focus', resetLagClock, false);
+        setInterval(function () {
+            var now = Date.now();
+            var delta = now - lastTick;
+            lastTick = now;
+            if (delta > 900 && !document.hidden) {
+                var snap = currentUiSnapshot();
+                dlog('JS-LAG', 'event-loop blocked for ' + (delta - 500) + 'ms screen=' + snap.screen + ' ov=' + snap.overlay + ' ch=' + snap.ch + ' dom=' + snap.dom);
+            }
+            if (now - lastHb >= 1500) {
+                lastHb = now;
+                try {
+                    if (B && B.diagHeartbeat) B.diagHeartbeat(JSON.stringify(currentUiSnapshot()));
+                } catch (e) {}
+            }
+        }, 500);
+    })();
+
+    /* Запись клавиш и кликов на уровне DOM */
+    document.addEventListener('keydown', function (ev) {
+        try {
+            var st = (window.UI && window.UI.state) || {};
+            dlog('DOM-KEY', 'keyCode=' + ev.keyCode + ' key=' + (ev.key || '') + ' screen=' + (st.screen || '') + ' ov=' + (st.overlay || ''));
+        } catch (e) {}
+    }, true);
+
+    document.addEventListener('click', function (ev) {
+        try {
+            var el = ev.target;
+            if (!el) return;
+            var desc = (el.tagName || '') + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
+            var txt = String(el.textContent || '').replace(/\s+/g, ' ').trim().substring(0, 40);
+            dlog('DOM-CLICK', desc + (txt ? ' "' + txt + '"' : ''));
+        } catch (e) {}
+    }, true);
 
     /* ================= плеер: webapis.avplay поверх NativePlayer ================= */
 
@@ -189,26 +832,42 @@
 
     /* События скачивания и установки APK-обновления из ApkUpdater.kt */
     var lastUpdBucket = -1;
+    function setUpdateRowBtn(text) {
+        try {
+            var row = document.querySelector('#settings-list .sitem[data-action="update"] .btn');
+            if (row && text) row.textContent = text;
+        } catch (e) {}
+    }
+
     window.__azUpdateEvent = function (state, value) {
         try {
             if (!window.UI || !UI.toast) return;
             if (state === 'progress') {
                 var pct = Math.max(0, Math.min(100, parseInt(value, 10) || 0));
+                setUpdateRowBtn(pct + '%…');
                 var bucket = Math.floor(pct / 20);
                 if (pct === 0) lastUpdBucket = -1;
                 if (bucket !== lastUpdBucket || pct === 100) {
                     lastUpdBucket = bucket;
                     UI.toast(T('update.downloading', { p: pct }));
                 }
+            } else if (state === 'progress_mb') {
+                var mb = String(value || '0');
+                setUpdateRowBtn(mb + ' MB…');
+                UI.toast(T('update.downloadingMb', { mb: mb }));
             } else if (state === 'installing') {
                 lastUpdBucket = -1;
+                setUpdateRowBtn('✓');
                 UI.toast(T('update.installing'));
             } else if (state === 'permission') {
                 lastUpdBucket = -1;
                 UI.toast(T('update.permission'));
             } else if (state === 'error') {
                 lastUpdBucket = -1;
-                UI.toast(T('update.failed'), true);
+                var newer = window.App && App.hasUpdate && App.hasUpdate();
+                setUpdateRowBtn(T(newer ? 'settings.updateBtn' : 'settings.checkBtn'));
+                var detail = value ? ' (' + value + ')' : '';
+                UI.toast(T('update.failed') + detail, true);
             }
         } catch (e) {}
     };
@@ -541,10 +1200,10 @@
         row.insertBefore(box, row.firstChild.nextSibling);
     }
 
-    /* вертикальные списки ui.js: массив узлов + индекс фокуса */
+    /* вертикальные списки ui.js без собственных click-обработчиков (у settingsRows
+       есть свой click в ui.js — повторно шлёпать Enter нельзя, иначе действие сработает дважды) */
     var LIST_PAIRS = [
-        ['epgFocusables', 'epgIdx'], ['detailRows', 'detailIdx'],
-        ['settingsRows', 'settingsIdx']
+        ['epgFocusables', 'epgIdx'], ['detailRows', 'detailIdx']
     ];
 
     function uiState() { return window.UI ? window.UI.state : null; }
@@ -581,11 +1240,25 @@
     }
 
     document.addEventListener('click', function (e) {
+        if (Date.now() - lastSwipeAt < SWIPE_CLICK_MS) {
+            e.stopPropagation();
+            e.preventDefault();
+        }
+    }, true);
+
+    document.addEventListener('click', function (e) {
         if (wheelOpen) return;
         if (Date.now() - lastSwipeAt < SWIPE_CLICK_MS) return;
         var st = uiState();
         if (!st) return;
         var t = e.target;
+
+        /* экран ожидания/блокировки: касание карточки MAC проверяет активацию,
+           а 5 быстрых касаний подряд открывают журнал диагностики */
+        if (st.screen === 'wait' && t && t.closest && t.closest('.mac-card')) {
+            fireKey(13);
+            return;
+        }
 
         /* закрытие всплывающих окон на телефоне касанием фона или подсказки «закрыть» */
         if (t && t.closest) {
@@ -880,85 +1553,13 @@
         extra.textContent = hasMac ? (ADDR.id ? t.alsoId.replace('{id}', ADDR.id) : '') : t.noMac;
     }
 
-    /* Диагностика под списком настроек: откуда взят MAC, ID, версия Android, модель.
-       Тот же смысл, что «ID и диагностика MAC» на Tizen: понять, почему на конкретном
-       устройстве MAC не отдаётся. */
+    /* Нижние технические плашки под списком настроек (#az-diag / #az-diag-player)
+       полностью убраны из видимого интерфейса: вся сводка идёт только в скрытый лог. */
     function paintDiag() {
-        var list = document.getElementById('settings-list');
-        if (!list || !list.parentNode) return;
-        var d = document.getElementById('az-diag');
-        if (!d) {
-            d = document.createElement('div');
-            d.id = 'az-diag';
-            d.className = 'az-diag';
-            list.parentNode.insertBefore(d, list.nextSibling);
-        }
-        var parts = [];
-        var mac = '', src = '', id = '', sdk = '', model = '';
-        try { mac = B.getMac() || ''; src = B.macSource() || ''; } catch (e) {}
-        try { id = B.getDeviceId() || ''; } catch (e1) {}
-        try { sdk = String(B.androidVersion() || ''); model = B.deviceModel() || ''; } catch (e2) {}
-        parts.push(mac ? ('MAC: ' + mac + (src ? ' (' + src + ')' : '')) : 'MAC: —');
-        parts.push('ID: ' + (id ? 'ID-' + id : '—'));
-        if (sdk || model) parts.push('Android ' + sdk + (model ? ' · ' + model : ''));
-        d.textContent = parts.join('    ·    ');
-        paintPlayerDiag(d);
-    }
-
-    /* Строка о декодерах: есть ли FFmpeg-модуль, какие звуковые форматы он
-       декодирует программно и какие есть аппаратно (MediaCodec). По ней видно,
-       почему на конкретном устройстве нет звука у AC3/MP2. */
-    function paintPlayerDiag(after) {
-        var list = document.getElementById('settings-list');
-        if (!list || !list.parentNode || !B.playerDiagnostics) return;
-        var d = document.getElementById('az-diag-player');
-        if (!d) {
-            d = document.createElement('div');
-            d.id = 'az-diag-player';
-            d.className = 'az-diag';
-            if (after && after.parentNode === list.parentNode) list.parentNode.insertBefore(d, after.nextSibling);
-            else list.parentNode.insertBefore(d, list.nextSibling);
-        }
-        var j = null;
-        try { j = jparse(B.playerDiagnostics(), null); } catch (e) {}
-        if (!j) { d.textContent = ''; return; }
-        var parts = [];
-        parts.push('FFmpeg: ' + (j.ffmpeg ? ('✓ ' + (j.ffmpegVersion || '')) : '✗'));
-        var dec = j.ffmpegDecoders || {};
-        var sw = [], i, names = ['ac3', 'eac3', 'mp3', 'dca', 'aac', 'truehd', 'flac'];
-        var shown = ['AC3', 'EAC3', 'MP2', 'DTS', 'AAC', 'TrueHD', 'FLAC'];
-        for (i = 0; i < names.length; i++) sw.push(shown[i] + (dec[names[i]] ? '✓' : '✗'));
-        parts.push('звук sw: ' + sw.join(' '));
-        var mc = j.mediaCodec || {};
-        var hw = [], keys = [['audio/ac3', 'AC3'], ['audio/eac3', 'EAC3'], ['audio/mpeg-L2', 'MP2'], ['audio/vnd.dts', 'DTS'], ['audio/mp4a-latm', 'AAC']];
-        for (i = 0; i < keys.length; i++) {
-            var list2 = mc[keys[i][0]];
-            hw.push(keys[i][1] + ((list2 && list2.length) ? '✓' : '✗'));
-        }
-        parts.push('звук hw: ' + hw.join(' '));
-        if (j.audioPolicy) parts.push('порядок: ' + (j.audioPolicy === 'ffmpeg-first' ? 'сначала FFmpeg, потом MediaCodec' : 'сначала MediaCodec (ТВ), FFmpeg запасной'));
-        var ai = j.audioInfo || {};
-        if (ai.mime) {
-            var meta = (ai.codec || ai.mime) + (ai.channels ? ' ' + ai.channels + 'ch' : '') + (ai.sampleRate ? ' ' + Math.round(ai.sampleRate / 1000) + 'k' : '');
-            parts.push('сейчас: ' + meta + (ai.renderer ? ' · ' + (ai.renderer === 'ffmpeg' ? 'FFmpeg' : (ai.decoder || 'MediaCodec')) : (ai.decoder ? ' · ' + ai.decoder : '')) + (j.audioAdvancing ? ' ✓' : '') + (ai.selected === false ? ' · нет декодера' : ''));
-        } else if (ai.videoTracks > 0) {
-            parts.push('сейчас: видео без звуковой дорожки');
-        }
-        if (j.audioWatchdog) parts.push('сторож звука: ' + j.audioWatchdog);
-        /* что ExoPlayer видит в потоке: MIME/каналы/частота каждой дорожки и поддержал ли её рендерер */
-        var trs = (ai && ai.tracks) || [];
-        if (trs.length && !(trs.length === 1 && trs[0].support === 'handled')) {
-            var SHORT = { 'audio/aac': 'AAC', 'audio/mp4a-latm': 'AAC-LATM', 'audio/ac3': 'AC3', 'audio/eac3': 'EAC3', 'audio/mpeg': 'MP3', 'audio/mpeg-L1': 'MP1', 'audio/mpeg-L2': 'MP2', 'audio/vnd.dts': 'DTS', 'audio/vnd.dts.hd': 'DTS-HD', 'audio/truehd': 'TrueHD', 'audio/flac': 'FLAC', 'audio/opus': 'Opus', 'audio/vorbis': 'Vorbis' };
-            var SUP = { handled: '✓', 'unsupported-type': '✗ тип', 'unsupported-subtype': '✗ кодек', 'unsupported-drm': '✗ drm', 'exceeds-capabilities': '✗ выше возможностей' };
-            var tl = [];
-            for (i = 0; i < trs.length; i++) {
-                var tr = trs[i];
-                tl.push((SHORT[tr.mime] || tr.mime || '?') + (tr.channels ? ' ' + tr.channels + 'ch' : '') + (tr.sampleRate ? ' ' + Math.round(tr.sampleRate / 1000) + 'k' : '') + ' ' + (SUP[tr.support] || tr.support || '?') + (tr.selected ? ' ●' : ''));
-            }
-            parts.push('дорожки: ' + tl.join(' · '));
-        }
-        if (j.lastError) parts.push('ошибка: ' + String(j.lastError).substring(0, 80));
-        d.textContent = parts.join('    ·    ');
+        var d1 = document.getElementById('az-diag');
+        if (d1 && d1.parentNode) d1.parentNode.removeChild(d1);
+        var d2 = document.getElementById('az-diag-player');
+        if (d2 && d2.parentNode) d2.parentNode.removeChild(d2);
     }
 
     /* UI (js/ui.js) появляется позже этого файла — перехватываем после загрузки */
@@ -966,13 +1567,92 @@
         var UI = window.UI;
         if (!UI || UI.__azHooked) return;
         UI.__azHooked = true;
+        dlog('UI', 'hookUi attached (isTv=' + IS_TV + ')');
 
         var st = UI.state || {};
         ADDR = { mac: st.macKind === 'mac' ? (st.mac || '') : '', kind: st.macKind || 'mac', id: st.deviceId || (st.macKind === 'id' ? st.mac : '') || '' };
 
+        /* Логирование переходов экранов, оверлеев, тостов и запусков каналов */
+        if (UI.showScreen) {
+            var origShowScreen = UI.showScreen;
+            UI.showScreen = function (id) {
+                dlog('UI', 'showScreen -> ' + id);
+                return origShowScreen.apply(UI, arguments);
+            };
+        }
+        if (UI.toast) {
+            var origToast = UI.toast;
+            UI.toast = function (msg) {
+                dlog('TOAST', String(msg || ''));
+                return origToast.apply(UI, arguments);
+            };
+        }
+        if (UI.openSettings) {
+            var origOpenSettings = UI.openSettings;
+            UI.openSettings = function () {
+                dlog('UI', 'openSettings');
+                return origOpenSettings.apply(UI, arguments);
+            };
+        }
+        if (UI.openVodDetail) {
+            var origVodDetail = UI.openVodDetail;
+            UI.openVodDetail = function (item) {
+                dlog('UI', 'openVodDetail ' + (item && (item.name || item.title || item.id) || ''));
+                return origVodDetail.apply(UI, arguments);
+            };
+        }
+        if (UI.openSearch) {
+            var origOpenSearch = UI.openSearch;
+            UI.openSearch = function () {
+                dlog('UI', 'openSearch');
+                return origOpenSearch.apply(UI, arguments);
+            };
+        }
+        if (window.Player && !window.Player.__azDiagHooked) {
+            window.Player.__azDiagHooked = true;
+            var P = window.Player;
+            if (P.play) {
+                var origPlay = P.play;
+                P.play = function (url, opts) {
+                    dlog('JS-PLAY', 'Player.play live=' + !!(opts && opts.live) + ' startMs=' + ((opts && opts.startMs) || 0) + ' url=' + maskUrl(url));
+                    return origPlay.apply(P, arguments);
+                };
+            }
+            if (P.stop) {
+                var origPStop = P.stop;
+                P.stop = function () {
+                    dlog('JS-PLAY', 'Player.stop()');
+                    return origPStop.apply(P, arguments);
+                };
+            }
+        }
+
+        if (IS_TV) {
+            try { document.body.classList.add('az-tv'); } catch (eTv0) {}
+        }
         if (!IS_TV) {
             try { document.body.classList.add('az-touch'); } catch (e0) {}
             buildSeekButtons();
+            (function buildSettingsBackBtn() {
+                var wrap = document.querySelector('#scr-settings .settings-wrap');
+                if (!wrap || document.getElementById('az-settings-back')) return;
+                var b = document.createElement('div');
+                b.id = 'az-settings-back';
+                b.className = 'az-settings-back';
+                b.textContent = pick(DIAG_TEXT).backBtn;
+                b.addEventListener('click', function (ev) {
+                    ev.stopPropagation();
+                    if (window.__azKey) window.__azKey(10009);
+                });
+                wrap.appendChild(b);
+                var sh = document.getElementById('settings-hint');
+                if (sh) {
+                    sh.style.cursor = 'pointer';
+                    sh.addEventListener('click', function () {
+                        if (window.__azKey) window.__azKey(10009);
+                    });
+                }
+            })();
             /* подсказка в панели плеера: как на телефоне перематывать и открыть архив */
             var HINT_LIVE = {
                 ru: 'свайп вправо или касание карточки канала — программа и архив',
@@ -1017,16 +1697,12 @@
                 paintAddress();
                 paintWheel();
                 paintDiag();
+                var sb = document.getElementById('az-settings-back');
+                if (sb) sb.textContent = pick(DIAG_TEXT).backBtn;
                 return r;
             };
         }
-        /* Список настроек перерисовывается внутренней функцией ui.js (не через
-           UI.openSettings) — следим за ним наблюдателем и дописываем диагностику
-           под ним после каждой перерисовки. */
-        var list = document.getElementById('settings-list');
-        if (list && window.MutationObserver) {
-            new MutationObserver(function () { paintDiag(); }).observe(list, { childList: true });
-        }
+        paintDiag();
         paintAddress();
     }
 

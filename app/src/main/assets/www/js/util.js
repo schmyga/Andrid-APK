@@ -118,15 +118,83 @@ var U = (function () {
         try { localStorage.removeItem('androzontv.' + key); } catch (e) {}
     }
 
+    /* Диагностический журнал: кольцевой буфер + прямая передача всех событий
+       EPG/архива/видеотеки/конфига в нативный FlightRecorder на Android. */
+    var JOURNAL_KEY = 'androzontv.journal';
+    var JOURNAL_MS = 5 * 60 * 1000;
+    var JOURNAL_MAX = 500;
+    var journal = [];
+    var journalSaveTimer = null;
+    try { journal = JSON.parse(localStorage.getItem(JOURNAL_KEY) || '[]') || []; } catch (e) { journal = []; }
+    if (!(journal instanceof Array)) journal = [];
+
+    function pruneJournal(now) {
+        var cutoff = (now || Date.now()) - JOURNAL_MS;
+        var first = 0;
+        while (first < journal.length && (!journal[first] || Number(journal[first].t || 0) < cutoff)) first++;
+        if (first) journal.splice(0, first);
+        if (journal.length > JOURNAL_MAX) journal.splice(0, journal.length - JOURNAL_MAX);
+    }
+    pruneJournal(Date.now());
+
+    function safeUrl(url) {
+        var s = String(url || '');
+        var q = s.indexOf('?');
+        if (q < 0) return s.substring(0, 180);
+        var base = s.substring(0, q);
+        var names = [], parts = s.substring(q + 1).split('&');
+        for (var i = 0; i < parts.length && i < 12; i++) {
+            var k = parts[i].split('=')[0];
+            if (k) names.push(decodeURIComponent(k));
+        }
+        return (base + (names.length ? '?{' + names.join(',') + '}' : '')).substring(0, 220);
+    }
+
+    function flushJournal() {
+        journalSaveTimer = null;
+        try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(journal)); } catch (e) {}
+    }
+
+    function log(level, scope, message) {
+        var lvl = String(level || 'I').charAt(0).toUpperCase();
+        var sc = String(scope || 'app').substring(0, 18);
+        var msg = String(message || '').substring(0, 500);
+        var row = { t: Date.now(), l: lvl, s: sc, m: msg };
+        journal.push(row);
+        pruneJournal(row.t);
+        /* На Android основной самописец — нативный FlightRecorder (пишет в фон-потоке);
+           XHR уже логируется в android.js с маскировкой паролей, остальные события шлём напрямую. */
+        if (window.AZDiag && window.AZDiag.log) {
+            if (sc !== 'http') window.AZDiag.log('AZ-' + sc.toUpperCase(), '[' + lvl + '] ' + msg);
+        } else if (!journalSaveTimer) {
+            journalSaveTimer = setTimeout(flushJournal, 1500);
+        }
+        return row;
+    }
+
+    function journalRows() {
+        pruneJournal(Date.now());
+        return journal.slice(0);
+    }
+    function clearJournal() {
+        journal = [];
+        try { localStorage.removeItem(JOURNAL_KEY); } catch (e) {}
+        log('I', 'journal', 'journal cleared');
+    }
+
     function request(url, opts) {
         opts = opts || {};
         return new Promise(function (resolve, reject) {
             var xhr = new XMLHttpRequest();
             var finished = false;
+            var started = Date.now();
+            var label = (opts.method || 'GET') + ' ' + safeUrl(url);
+            if (!opts.quiet) log('I', 'http', label);
 
             function fail(msg) {
                 if (finished) return;
                 finished = true;
+                log('E', 'http', label + ' · ' + (Date.now() - started) + 'ms · ' + msg);
                 reject(new Error(msg));
             }
 
@@ -144,6 +212,9 @@ var U = (function () {
             xhr.onload = function () {
                 if (finished) return;
                 if (xhr.status < 200 || xhr.status >= 300) { fail(tr('err.http', { code: xhr.status })); return; }
+                var size = 0;
+                try { size = xhr.responseText ? xhr.responseText.length : (xhr.response ? xhr.response.byteLength || 0 : 0); } catch (eSize) {}
+                if (!opts.quiet) log('I', 'http', label + ' · ' + xhr.status + ' · ' + (Date.now() - started) + 'ms · ' + size + 'b');
                 if (opts.type === 'json') {
                     var raw = xhr.responseText;
                     /* Большой JSON (каталог фильмов/сериалов на 5–15 МБ) разбираем
@@ -215,6 +286,7 @@ var U = (function () {
         decodeB64Utf8: decodeB64Utf8, unescXml: unescXml,
         storageSet: storageSet, storageGet: storageGet, storageDel: storageDel,
         request: request, encodeParams: encodeParams, debounce: debounce, hash: hash,
+        log: log, journalRows: journalRows, clearJournal: clearJournal, safeUrl: safeUrl,
         isHttpUrl: isHttpUrl
     };
 })();

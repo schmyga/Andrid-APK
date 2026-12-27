@@ -253,10 +253,10 @@ body.playing #app, html.playing #app { background: transparent; }
 #items { height: 100%; overflow-y: auto; overflow-x: hidden; -ms-overflow-style: none; scrollbar-width: none; }
 #items::-webkit-scrollbar { display: none; }
 
-.row { display: flex; align-items: center; height: 88px; padding: 0 20px; border-radius: 10px; border: 2px solid transparent; }
+.row { display: flex; align-items: center; height: 58px; padding: 0 20px; border-radius: 8px; border: 2px solid transparent; }
 .row.focused { background: #37312a; border-color: #d6cbbb; }
 .row .num { width: 70px; flex: 0 0 70px; font-size: 30px; color: #a3998b; font-variant-numeric: tabular-nums; }
-.row .icobox { width: 64px; height: 64px; flex: 0 0 64px; margin-right: 22px; }
+.row .icobox { width: 46px; height: 46px; flex: 0 0 46px; margin-right: 18px; }
 .row .txt { flex: 1; min-width: 0; display: flex; align-items: baseline; }
 .row .name {
     font-size: 40px; font-weight: 700; line-height: 50px; flex: 0 1 auto; min-width: 0;
@@ -356,6 +356,18 @@ body.playing #app, html.playing #app { background: transparent; }
     font-size: 21px; color: #f5f1ea; background: rgba(37,33,28,.8);
 }
 .sitem.focused .v .btn { border-color: #d6cbbb; background: #433b32; }
+.sitem .v.upd .btn {
+    background: linear-gradient(180deg, #2ea043 0%, #238636 100%);
+    border-color: #4ae168;
+    color: #fff;
+    font-weight: 700;
+    box-shadow: 0 0 18px rgba(46, 160, 67, .42);
+}
+.sitem.focused .v.upd .btn {
+    background: linear-gradient(180deg, #3fb950 0%, #2ea043 100%);
+    border-color: #fff;
+    box-shadow: 0 0 24px rgba(63, 185, 80, .65);
+}
 .settings-support {
     display: flex; align-items: center; gap: 64px; margin-top: 34px; padding: 26px 34px;
     background: rgba(29,26,22,.7); border: 1px solid #453d34; border-radius: 14px;
@@ -630,7 +642,7 @@ body.playing #app, html.playing #app { background: transparent; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .toast {
-    position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%);
+    position: absolute; left: 50%; bottom: 90px; transform: translateX(-50%); z-index: 90;
     background: rgba(20,18,15,.94); border: 1px solid #564c41; border-radius: 10px;
     padding: 16px 28px; font-size: 22px; color: #f5f1ea; max-width: 1200px;
 }
