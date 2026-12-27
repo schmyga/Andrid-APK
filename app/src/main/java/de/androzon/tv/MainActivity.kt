@@ -4,15 +4,20 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -49,16 +54,19 @@ class MainActivity : ComponentActivity() {
     private lateinit var player: NativePlayer
     private lateinit var device: DeviceAddress
     private lateinit var updater: ApkUpdater
+    private lateinit var recorder: FlightRecorder
     private lateinit var gestures: GestureDetector
     private val main = Handler(Looper.getMainLooper())
 
     private var okLongFired = false
     private var okLongPress: Runnable? = null
+    private var lastRepeatUptime = 0L
     private var timersPaused = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recorder = FlightRecorder(this)
         setContentView(R.layout.activity_main)
         installImmersive()
 
@@ -66,10 +74,29 @@ class MainActivity : ComponentActivity() {
         webView = findViewById(R.id.web_view)
 
         device = DeviceAddress(this)
-        player = NativePlayer(this, playerView) { name, value -> emitToJs(name, value) }
-        updater = ApkUpdater(this) { state, value -> emitUpdateToJs(state, value) }
+        val cur = device.current
+        recorder.log(
+            "BOOT",
+            "isTv=${AndroidBridge.detectTv(this)} mac=${cur.mac} src=${cur.macSource} id=ID-${cur.id}"
+        )
+
+        player = NativePlayer(this, playerView, recorder) { name, value -> emitToJs(name, value) }
+        recorder.playerDiagProvider = { player.diagnostics() }
+
+        updater = ApkUpdater(this, recorder) { state, value ->
+            recorder.log("UPDATE", "state=$state val=$value")
+            emitUpdateToJs(state, value)
+        }
         webView.addJavascriptInterface(
-            AndroidBridge(this, player, device, updater) { reloadWebApp() },
+            AndroidBridge(
+                this,
+                player,
+                device,
+                updater,
+                recorder,
+                { status, msg -> emitDiagToJs(status, msg) },
+                { reloadWebApp() }
+            ),
             JS_BRIDGE
         )
 
@@ -78,19 +105,26 @@ class MainActivity : ComponentActivity() {
         gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
                 // долгое касание экрана = долгое OK → круглое меню цветных кнопок
+                recorder.log("TOUCH", "longPress (${e.x.toInt()},${e.y.toInt()})")
                 evaluate(JS_LONG_PRESS)
             }
         })
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = injectKey(KeyCodes.BACK)
+            override fun handleOnBackPressed() {
+                recorder.log("KEY", "onBackPressed -> BACK(10009)")
+                injectKey(KeyCodes.BACK)
+            }
         })
 
         // Сеть поднялась/сменилась после старта — пересчитать MAC и сообщить веб-слою
         device.watchNetwork {
+            val a = device.current
+            recorder.log("NET", "networkChanged mac=${a.mac} src=${a.macSource}")
             evaluate(JS_NETWORK_CHANGED)
         }
 
+        recorder.log("WEB", "loadUrl $START_URL")
         webView.loadUrl(START_URL)
     }
 
@@ -133,7 +167,30 @@ class MainActivity : ComponentActivity() {
         // контекстное меню WebView (выделение текста, «сохранить картинку») не нужно
         webView.setOnLongClickListener { true }
 
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                if (cm != null) {
+                    val lvl = cm.messageLevel()
+                    if (lvl == ConsoleMessage.MessageLevel.ERROR || lvl == ConsoleMessage.MessageLevel.WARNING) {
+                        recorder.log("JS-${lvl.name}", "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                    }
+                }
+                return super.onConsoleMessage(cm)
+            }
+        }
+
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                recorder.pageFinished = false
+                recorder.log("WEB", "pageStarted $url")
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                recorder.lastJsHeartbeatElapsed = SystemClock.elapsedRealtime()
+                recorder.pageFinished = true
+                recorder.log("WEB", "pageFinished $url")
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 /* CORS-preflight (OPTIONS), если веб-слой его всё же шлёт: серверы провайдеров
                    OPTIONS не понимают — отвечаем сами, разрешая запрошенные заголовки. */
@@ -160,6 +217,7 @@ class MainActivity : ComponentActivity() {
                     return false
                 }
                 // всё внешнее — в браузер/магазин
+                recorder.log("WEB", "overrideUrl -> external $url")
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } catch (e: Throwable) {
@@ -170,12 +228,35 @@ class MainActivity : ComponentActivity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 // у интерфейса свои экраны ошибок (портал недоступен и т. п.) — только лог
-                android.util.Log.w(TAG, "web error ${error.errorCode} ${request.url}: ${error.description}")
+                val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error.errorCode else -1
+                val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error.description else ""
+                android.util.Log.w(TAG, "web error $code ${request.url}: $desc")
+                recorder.log("WEB-ERR", "code=$code desc=$desc main=${request.isForMainFrame} url=${request.url}")
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse
+            ) {
+                recorder.log("WEB-HTTP", "status=${errorResponse.statusCode} reason=${errorResponse.reasonPhrase} url=${request.url}")
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 // невалидный сертификат не принимаем никогда
+                recorder.log("WEB-SSL", "sslError=${error.primaryError} url=${error.url}")
                 handler.cancel()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail.didCrash() else false
+                recorder.log("WEB-CRASH", "!!! WebView render process gone (didCrash=$crashed) — restarting Activity !!!")
+                try {
+                    player.release()
+                } catch (_: Throwable) {
+                }
+                main.postDelayed({ recreate() }, 300)
+                return true
             }
         }
 
@@ -184,13 +265,46 @@ class MainActivity : ComponentActivity() {
 
     /* ---------------- клавиши ---------------- */
 
+    private fun isNavRepeatKey(code: Int): Boolean = when (code) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_CHANNEL_UP,
+        KeyEvent.KEYCODE_CHANNEL_DOWN,
+        KeyEvent.KEYCODE_PAGE_UP,
+        KeyEvent.KEYCODE_PAGE_DOWN,
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+        KeyEvent.KEYCODE_MEDIA_REWIND -> true
+        else -> false
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        // Защита от «лавины» автоповторов пульта на ТВ-приставках: если при удержании
+        // кнопки WebView был занят или повторы накопились в очереди ввода, гасим
+        // устаревшие (>140 мс) и слишком частые (<65 мс) повторы до отправки в WebView
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && isNavRepeatKey(code)) {
+            val nowUp = SystemClock.uptimeMillis()
+            val jsBusyMs = SystemClock.elapsedRealtime() - recorder.lastJsHeartbeatElapsed
+            if (nowUp - event.eventTime > 140L || jsBusyMs > 1600L || nowUp - lastRepeatUptime < 65L) {
+                return true
+            }
+            lastRepeatUptime = nowUp
+        }
         // какие клавиши реально шлёт пульт: adb logcat -s AndrozonTV
-        if (event.action == KeyEvent.ACTION_DOWN) android.util.Log.d(TAG, "key ${KeyEvent.keyCodeToString(code)} ($code)")
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            android.util.Log.d(TAG, "key ${KeyEvent.keyCodeToString(code)} ($code)")
+            if (event.repeatCount == 0) {
+                recorder.log("KEY", "DOWN ${KeyEvent.keyCodeToString(code)} ($code)")
+            }
+        }
         if (code in KeyCodes.OK_KEYS) return handleOkKey(event)
         if (code == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) injectKey(KeyCodes.BACK)
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                recorder.log("KEY", "UP BACK -> inject 10009")
+                injectKey(KeyCodes.BACK)
+            }
             return true
         }
         val tizen = KeyCodes.tizenCodeFor(code)
@@ -211,6 +325,7 @@ class MainActivity : ComponentActivity() {
                     val r = Runnable {
                         okLongFired = true
                         okLongPress = null
+                        recorder.log("KEY", "OK longPress -> colorMenu")
                         evaluate(JS_LONG_PRESS)
                     }
                     okLongPress = r
@@ -221,7 +336,10 @@ class MainActivity : ComponentActivity() {
             KeyEvent.ACTION_UP -> {
                 okLongPress?.let { main.removeCallbacks(it) }
                 okLongPress = null
-                if (!okLongFired && !event.isCanceled) injectKey(KeyCodes.ENTER)
+                if (!okLongFired && !event.isCanceled) {
+                    recorder.log("KEY", "OK tap -> ENTER(13)")
+                    injectKey(KeyCodes.ENTER)
+                }
                 okLongFired = false
                 true
             }
@@ -233,6 +351,11 @@ class MainActivity : ComponentActivity() {
         ViewConfiguration.getLongPressTimeout().toLong().coerceIn(400L, 800L)
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            recorder.log("TOUCH", "DOWN (${ev.x.toInt()},${ev.y.toInt()})")
+        } else if (ev.actionMasked == MotionEvent.ACTION_UP) {
+            recorder.log("TOUCH", "UP (${ev.x.toInt()},${ev.y.toInt()})")
+        }
         gestures.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
     }
@@ -241,6 +364,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        recorder.lastJsHeartbeatElapsed = SystemClock.elapsedRealtime()
+        recorder.inForeground = true
+        recorder.log("LIFE", "onResume (timersPaused=$timersPaused)")
         if (timersPaused) {
             webView.resumeTimers()
             timersPaused = false
@@ -250,6 +376,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        recorder.inForeground = false
+        recorder.log("LIFE", "onPause")
         // интерфейс сам ставит эфир на паузу (как по visibilitychange на Tizen) —
         // состояние веб-слоя остаётся согласованным, звука в фоне нет
         evaluate(JS_BACKGROUND)
@@ -257,6 +385,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        recorder.log("LIFE", "onStop")
         super.onStop()
         // даём веб-слою четверть секунды на обработку паузы и останавливаем JS-таймеры,
         // чтобы приложение не опрашивало портал в фоне
@@ -264,20 +393,34 @@ class MainActivity : ComponentActivity() {
             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 webView.pauseTimers()
                 timersPaused = true
+                recorder.log("LIFE", "webView.pauseTimers()")
             }
         }, 250)
     }
 
     override fun onDestroy() {
+        recorder.log("LIFE", "onDestroy")
         okLongPress?.let { main.removeCallbacks(it) }
         main.removeCallbacksAndMessages(null)
         player.release()
         webView.destroy()
+        recorder.close()
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        recorder.log("MEM", "onTrimMemory level=$level")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        recorder.log("MEM", "!!! onLowMemory !!!")
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        recorder.log("LIFE", "windowFocus=$hasFocus")
         if (hasFocus) installImmersive()
     }
 
@@ -319,6 +462,11 @@ class MainActivity : ComponentActivity() {
         evaluate(JS_UPDATE_PREFIX + JSONObject.quote(state) + "," + arg + ")")
     }
 
+    private fun emitDiagToJs(state: String, value: String?) {
+        val arg = if (value != null) JSONObject.quote(value) else "null"
+        evaluate(JS_DIAG_PREFIX + JSONObject.quote(state) + "," + arg + ")")
+    }
+
     private fun evaluate(js: String) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             webView.evaluateJavascript(js, null)
@@ -336,6 +484,7 @@ class MainActivity : ComponentActivity() {
         private const val JS_NETWORK_CHANGED = "window.__azNetworkChanged&&window.__azNetworkChanged()"
         private const val JS_EVENT_PREFIX = "window.__azPlayerEvent&&window.__azPlayerEvent("
         private const val JS_UPDATE_PREFIX = "window.__azUpdateEvent&&window.__azUpdateEvent("
+        private const val JS_DIAG_PREFIX = "window.__azDiagEvent&&window.__azDiagEvent("
         private const val JS_BACKGROUND = "window.__azBackground&&window.__azBackground()"
     }
 }

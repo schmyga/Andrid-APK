@@ -356,6 +356,18 @@ body.playing #app, html.playing #app { background: transparent; }
     font-size: 21px; color: #f5f1ea; background: rgba(37,33,28,.8);
 }
 .sitem.focused .v .btn { border-color: #d6cbbb; background: #433b32; }
+.sitem .v.upd .btn {
+    background: linear-gradient(180deg, #2ea043 0%, #238636 100%);
+    border-color: #4ae168;
+    color: #fff;
+    font-weight: 700;
+    box-shadow: 0 0 18px rgba(46, 160, 67, .42);
+}
+.sitem.focused .v.upd .btn {
+    background: linear-gradient(180deg, #3fb950 0%, #2ea043 100%);
+    border-color: #fff;
+    box-shadow: 0 0 24px rgba(63, 185, 80, .65);
+}
 .settings-support {
     display: flex; align-items: center; gap: 64px; margin-top: 34px; padding: 26px 34px;
     background: rgba(29,26,22,.7); border: 1px solid #453d34; border-radius: 14px;

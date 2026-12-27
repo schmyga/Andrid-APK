@@ -219,6 +219,7 @@ var UI = (function () {
             if (S.epgOpen) {
                 S.epgOpen = false;
                 qs('#ov-epg').classList.add('hidden');
+                clearEpgDom();
             }
             if (S.searchOpen) {
                 S.searchOpen = false;
@@ -237,7 +238,14 @@ var UI = (function () {
         S.screen = name;
     }
 
-    function pageSize() { return S.tab === 'live' ? 100 : 60; }
+    var IS_TV_DEVICE = false;
+    try {
+        IS_TV_DEVICE = !!(window.AndrozonNative && window.AndrozonNative.isTv && window.AndrozonNative.isTv());
+    } catch (eTv) {}
+
+    function pageSize() {
+        return S.tab === 'live' ? (IS_TV_DEVICE ? 50 : 100) : (IS_TV_DEVICE ? 40 : 60);
+    }
 
     /* #app масштабируется через transform: rect-координаты уже уменьшены,
        а scrollTop — нет. Делим смещение на масштаб, иначе на телевизорах
@@ -318,12 +326,15 @@ var UI = (function () {
         for (var p = 0; p < lists.length; p++) {
             var arr = S[lists[p][0]];
             if (!arr || !arr.length) continue;
-            var nodes = [];
-            for (var k = 0; k < arr.length; k++) nodes.push(arr[k] && arr[k].node ? arr[k].node : arr[k]);
+            var nodes = [], idxs = [];
+            for (var k = 0; k < arr.length; k++) {
+                var nd = arr[k] && arr[k].node ? arr[k].node : arr[k];
+                if (nd) { nodes.push(nd); idxs.push(k); }
+            }
             if (!nodes[0] || !box.contains(nodes[0])) continue;
             var pos = firstVisible(box, nodes);
-            if (pos < 0 || pos === S[lists[p][1]]) continue;
-            S[lists[p][1]] = pos;
+            if (pos < 0 || idxs[pos] === S[lists[p][1]]) continue;
+            S[lists[p][1]] = idxs[pos];
             focusOn(nodes[pos], null);
             return;
         }
@@ -858,19 +869,31 @@ var UI = (function () {
         }
         if (!scanning) empty.textContent = T('empty');
         empty.classList.toggle('hidden', total > 0);
-        if (!total) { S.cols = S.tab === 'live' ? 1 : 5; return; }
+        if (!total) {
+            S.cols = S.tab === 'live' ? 1 : 5;
+            S.renderedView = null;
+            S.renderedLen = 0;
+            return;
+        }
 
         S.page = Math.floor(S.itemIdx / size);
         var start = S.page * size;
         var end = Math.min(total, start + size);
+        var frag = document.createDocumentFragment();
 
         if (S.tab === 'live') {
             S.cols = 1;
-            for (var i = start; i < end; i++) box.appendChild(renderLiveRow(S.view[i], i));
+            for (var i = start; i < end; i++) frag.appendChild(renderLiveRow(S.view[i], i));
+            box.appendChild(frag);
         } else {
-            for (var j = start; j < end; j++) box.appendChild(renderCard(S.view[j], j));
+            for (var j = start; j < end; j++) frag.appendChild(renderCard(S.view[j], j));
+            box.appendChild(frag);
             S.cols = countColumns(box);
         }
+        S.renderedTab = S.tab;
+        S.renderedPage = S.page;
+        S.renderedView = S.view;
+        S.renderedLen = total;
         if (S.tab === 'live') prefetchEpgSoon();
     }
 
@@ -1102,9 +1125,8 @@ var UI = (function () {
             boxEpg.appendChild(line2);
             box.appendChild(boxEpg);
 
-            app().epgFor(it).then(function (list) {
-                if (token !== S.infoToken) return;
-                var nn = EPG.nowNext(list, Date.now());
+            function fillInfoEpg(list) {
+                var nn = EPG.nowNext(list || [], Date.now());
                 if (nn.now) {
                     line1.textContent = nn.now.title;
                     line2.textContent = nn.next ? U.fmtClock(nn.next.start) + ' · ' + nn.next.title : '';
@@ -1115,8 +1137,25 @@ var UI = (function () {
                     line1.textContent = T('epg.noData');
                     line2.textContent = '';
                 }
-                paintRowEpg(it.id, list);
-            }, function () {});
+                paintRowEpg(it.id, list || []);
+            }
+
+            if (S.infoEpgTimer) { clearTimeout(S.infoEpgTimer); S.infoEpgTimer = null; }
+            var cachedList = app().epgCached ? app().epgCached(it) : null;
+            if (cachedList) {
+                fillInfoEpg(cachedList);
+                return;
+            }
+            /* Дебаунсим одиночный запрос при быстром пролистывании списка:
+               пока курсор летит по 20–30 каналам, не отправляем 30 отдельных POST к epg.php */
+            S.infoEpgTimer = setTimeout(function () {
+                S.infoEpgTimer = null;
+                if (token !== S.infoToken) return;
+                app().epgFor(it).then(function (list) {
+                    if (token !== S.infoToken) return;
+                    fillInfoEpg(list);
+                }, function () {});
+            }, 220);
             return;
         }
 
@@ -1227,16 +1266,39 @@ var UI = (function () {
         }
     }
 
-    function paintRowEpg(chId, list) {
-        var rows = qsa('#items .row');
-        var text = formatRowEpg(list);
-        var idStr = String(chId || '');
+    var rowEpgQueue = {};
+    var rowEpgScheduled = false;
+
+    function flushRowEpg() {
+        rowEpgScheduled = false;
+        var pending = rowEpgQueue;
+        rowEpgQueue = {};
+        var box = qs('#items');
+        if (!box) return;
+        var rows = box.children;
         for (var i = 0; i < rows.length; i++) {
-            var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (!it || String(it.id || '') !== idStr) continue;
-            var node = rows[i].getElementsByClassName('epg')[0];
+            var row = rows[i];
+            if (!row || !row.classList || !row.classList.contains('row')) continue;
+            var it = S.view[parseInt(row.getAttribute('data-i'), 10)];
+            if (!it) continue;
+            var idStr = String(it.id || '');
+            if (!Object.prototype.hasOwnProperty.call(pending, idStr)) continue;
+            var list = pending[idStr];
+            var text = formatRowEpg(list);
+            var node = row.getElementsByClassName('epg')[0];
             if (node) node.textContent = text || T('epg.noData');
-            applyRowLogo(rows[i], it);
+            applyRowLogo(row, it);
+        }
+    }
+
+    function paintRowEpg(chId, list) {
+        rowEpgQueue[String(chId || '')] = list;
+        if (rowEpgScheduled) return;
+        rowEpgScheduled = true;
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(flushRowEpg);
+        } else {
+            setTimeout(flushRowEpg, 16);
         }
     }
 
@@ -1244,14 +1306,27 @@ var UI = (function () {
         if (S.tab !== 'live') return;
         var it = currentItem();
         if (!it) return;
-        app().epgFor(it).then(function (list) {
-            paintRowEpg(it.id, list);
-        }, function () {
-            paintRowEpg(it.id, []);
-        });
+        if (S.focusEpgTimer) { clearTimeout(S.focusEpgTimer); S.focusEpgTimer = null; }
+        var hit = app().epgCached ? app().epgCached(it) : null;
+        if (hit) {
+            paintRowEpg(it.id, hit);
+            return;
+        }
+        S.focusEpgTimer = setTimeout(function () {
+            S.focusEpgTimer = null;
+            var cur = currentItem();
+            if (!cur || String(cur.id) !== String(it.id) || S.tab !== 'live') return;
+            app().epgFor(it).then(function (list) {
+                paintRowEpg(it.id, list);
+            }, function () {
+                paintRowEpg(it.id, []);
+            });
+        }, 220);
     }
 
-    /* программа в строках всех видимых каналов, не дожидаясь выбора */
+    /* программа в строках всех видимых каналов, не дожидаясь выбора
+       (фоновые .m3u8-пробы для всего списка убраны: на плейлистах с лимитом
+       1 соединения на токен они вызывали антифрод-блокировку потоков провайдера) */
     function prefetchVisibleEpg() {
         if (S.tab !== 'live' || !S.view.length || !app().prefetchEpg) return;
         var rows = qsa('#items .row');
@@ -1263,47 +1338,6 @@ var UI = (function () {
         app().prefetchEpg(list, function (ch, epgList) {
             paintRowEpg(ch.id, epgList);
         });
-        probeVisibleCatchup();
-    }
-
-    /* Плейлист мог умолчать про архив — проверяем видимые каналы по
-       одному, не открывая их: точки появляются сами. В первые 25 секунд
-       после запуска или пока закрыт список поверх плеера не дергаем десятки
-       .m3u8-запросов, чтобы не нагружать сеть и процессор телевизора. */
-    var probeCatchupBusy = false;
-    var uiCreatedAt = Date.now();
-    function probeVisibleCatchup() {
-        if (S.tab !== 'live' || !S.view.length || !app().probeCatchup) return;
-        if (S.playerOpen && !S.browseOver) return;
-        if (probeCatchupBusy) return;
-        var waitStartup = Math.max(0, 25000 - (Date.now() - uiCreatedAt));
-        if (waitStartup > 0) {
-            setTimeout(probeVisibleCatchup, waitStartup + 200);
-            return;
-        }
-        var rows = qsa('#items .row');
-        var list = [];
-        for (var i = 0; i < rows.length && list.length < 18; i++) {
-            var it = S.view[parseInt(rows[i].getAttribute('data-i'), 10)];
-            if (it && !it.archiveProbed && !app().canCatchup(it)) list.push(it);
-        }
-        if (!list.length) return;
-        probeCatchupBusy = true;
-        var idx = 0;
-        function next() {
-            if (S.tab !== 'live' || (S.playerOpen && !S.browseOver) || idx >= list.length) {
-                probeCatchupBusy = false;
-                return;
-            }
-            var ch = list[idx++];
-            app().probeCatchup(ch).then(function (ok) {
-                if (ok) repaintArcDots();
-                setTimeout(next, 1400);
-            }, function () {
-                setTimeout(next, 1400);
-            });
-        }
-        next();
     }
 
     var prefetchEpgSoon = U.debounce(prefetchVisibleEpg, 350);
@@ -1331,6 +1365,8 @@ var UI = (function () {
     }
 
     var focusEpgDebounced = U.debounce(ensureFocusEpg, 220);
+    var lastMoveAt = 0;
+    var fastMoveTimer = null;
 
     function moveItem(delta) {
         var n = S.view.length;
@@ -1339,13 +1375,29 @@ var UI = (function () {
         if (i < 0) i = 0;
         if (i >= n) i = n - 1;
         if (i === S.itemIdx) return;
+        var now = Date.now();
+        var rapid = (now - lastMoveAt) < 95;
+        lastMoveAt = now;
         var oldPage = S.page;
         S.itemIdx = i;
         if (Math.floor(i / pageSize()) !== oldPage) {
+            if (fastMoveTimer) { clearTimeout(fastMoveTimer); fastMoveTimer = null; }
             renderItems();
             renderInfo();
             updateHint();
             focusZone();
+        } else if (rapid) {
+            /* При удержании кнопки пульта передвигаем только рамку фокуса,
+               а тяжёлую пересборку #info-body (постер + описание) выполняем
+               один раз после остановки курсора */
+            focusZone();
+            if (fastMoveTimer) clearTimeout(fastMoveTimer);
+            fastMoveTimer = setTimeout(function () {
+                fastMoveTimer = null;
+                renderInfo();
+                if (S.tab === 'live') focusEpgDebounced();
+                updateHint();
+            }, 90);
         } else {
             focusZone();
             renderInfo();
@@ -1416,6 +1468,13 @@ var UI = (function () {
     }
 
     function browseKey(code) {
+        /* В списке каналов (включая список поверх эфира) кнопка «три полоски» (MENU / TOOLS)
+           открывает программу и архив выбранного канала, а не выбрасывает в Настройки. */
+        if (code === K.TOOLS && S.tab === 'live') {
+            var ch = currentItem();
+            if (ch) openEpg(ch);
+            return true;
+        }
         /* Список каналов поверх видео: BACK возвращает к просмотру,
            остальные клавиши работают как в обычном браузере. */
         if (S.browseOver) {
@@ -2260,17 +2319,40 @@ var UI = (function () {
         renderEpgDays(day);
     }
 
-    function renderEpg(keepFocus) {
+    var EPG_WIN_HALF = 45;
+
+    function clearEpgDom() {
+        var bl = qs('#epg-list');
+        var bd = qs('#epg-days');
+        if (bl) U.clear(bl);
+        if (bd) U.clear(bd);
+        S.epgFocusables = [];
+        S.epgDayEls = [];
+        S.epgWinStart = 0;
+        S.epgWinEnd = 0;
+    }
+
+    function renderEpgWindow() {
         var box = qs('#epg-list');
         U.clear(box);
-        S.epgFocusables = [];
-        if (!S.epgList.length) {
+        var total = S.epgList.length;
+        S.epgFocusables = new Array(total);
+        if (!total) {
+            S.epgFocusables = [];
             box.appendChild(el('div', 'prog', T('epg.noData')));
             renderEpgDays(0);
             return;
         }
+        S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
+        var winStart = Math.max(0, S.epgIdx - EPG_WIN_HALF);
+        var winEnd = Math.min(total, S.epgIdx + EPG_WIN_HALF + 1);
+        S.epgWinStart = winStart;
+        S.epgWinEnd = winEnd;
+
         var now = Date.now();
-        for (var i = 0; i < S.epgList.length; i++) {
+        var arch = app().canCatchup && app().canCatchup(S.epgChannel);
+        var frag = document.createDocumentFragment();
+        for (var i = winStart; i < winEnd; i++) {
             var p = S.epgList[i];
             var cls = 'prog';
             if (p.stop <= now) cls += ' past';
@@ -2280,7 +2362,6 @@ var UI = (function () {
             var head = el('div', 'phead');
             head.appendChild(el('div', 'pt', U.fmtClock(p.start) + ' – ' + U.fmtClock(p.stop)));
             head.appendChild(el('div', 'pn', p.title));
-            var arch = app().canCatchup && app().canCatchup(S.epgChannel);
             var right = '';
             if (hasReminder(S.epgChannel, p)) right = T('epg.remindTag');
             else if (p.stop <= now) right = arch ? T('epg.archiveTag') : '';
@@ -2288,12 +2369,42 @@ var UI = (function () {
             head.appendChild(el('div', 'pd', right));
             row.appendChild(head);
             if (p.desc) row.appendChild(el('div', 'pdesc', p.desc));
-            box.appendChild(row);
-            S.epgFocusables.push(row);
-            if (!keepFocus && p.start <= now && p.stop > now) S.epgIdx = S.epgFocusables.length - 1;
+            frag.appendChild(row);
+            S.epgFocusables[i] = row;
         }
-        S.epgIdx = Math.max(0, Math.min(S.epgIdx, S.epgFocusables.length - 1));
+        box.appendChild(frag);
         focusOn(S.epgFocusables[S.epgIdx], box);
+    }
+
+    function ensureEpgWindow() {
+        var total = S.epgList.length;
+        if (!total) return;
+        S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
+        var needShift = !S.epgFocusables[S.epgIdx] ||
+            (S.epgWinStart > 0 && S.epgIdx < S.epgWinStart + 8) ||
+            (S.epgWinEnd < total && S.epgIdx >= S.epgWinEnd - 8);
+        if (needShift) {
+            renderEpgWindow();
+        } else {
+            focusOn(S.epgFocusables[S.epgIdx], qs('#epg-list'));
+        }
+    }
+
+    function renderEpg(keepFocus) {
+        var total = S.epgList.length;
+        if (!total) {
+            renderEpgWindow();
+            return;
+        }
+        if (!keepFocus) {
+            var now = Date.now();
+            for (var i = 0; i < total; i++) {
+                var p = S.epgList[i];
+                if (p.start <= now && p.stop > now) { S.epgIdx = i; break; }
+            }
+        }
+        S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
+        renderEpgWindow();
         paintEpgDay(true);
     }
 
@@ -2322,39 +2433,38 @@ var UI = (function () {
         }
         if (pick < 0) return;
         S.epgIdx = pick;
-        if (S.epgFocusables[pick]) focusOn(S.epgFocusables[pick], qs('#epg-list'));
+        ensureEpgWindow();
         paintEpgDay();
         toast(U.dayLabel(S.epgList[pick].start));
     }
 
     function epgKey(code) {
-        if (code === K.BACK) { closeEpg(); return true; }
+        if (code === K.BACK || code === K.TOOLS) { closeEpg(); return true; }
         if (code === K.CHUP || code === K.LEFT) { epgJumpDay(-1); return true; }
         if (code === K.CHDN || code === K.RIGHT) { epgJumpDay(1); return true; }
         if (code === K.UP) {
+            if (!S.epgList.length) return true;
             S.epgIdx = Math.max(0, S.epgIdx - 1);
-            focusOn(S.epgFocusables[S.epgIdx], qs('#epg-list'));
+            ensureEpgWindow();
             paintEpgDay();
             return true;
         }
         if (code === K.DOWN) {
-            S.epgIdx = Math.min(S.epgFocusables.length - 1, S.epgIdx + 1);
-            focusOn(S.epgFocusables[S.epgIdx], qs('#epg-list'));
+            if (!S.epgList.length) return true;
+            S.epgIdx = Math.min(S.epgList.length - 1, S.epgIdx + 1);
+            ensureEpgWindow();
             paintEpgDay();
             return true;
         }
         /* Красная — напомнить о передаче, P — запустить, как OK. */
         if (code === K.RED) {
-            var rrow = S.epgFocusables[S.epgIdx];
-            var rp = rrow ? S.epgList[parseInt(rrow.getAttribute('data-i'), 10)] : null;
+            var rp = S.epgList[S.epgIdx];
             if (rp) { toggleReminder(S.epgChannel, rp); renderEpg(true); }
             return true;
         }
         if (code === K.PLAY || code === K.PLAYPAUSE) code = K.ENTER;
         if (code === K.ENTER) {
-            var row = S.epgFocusables[S.epgIdx];
-            if (!row) return true;
-            var p = S.epgList[parseInt(row.getAttribute('data-i'), 10)];
+            var p = S.epgList[S.epgIdx];
             if (!p) return true;
             var now = Date.now();
             if (p.start <= now && p.stop > now) {
@@ -2388,6 +2498,7 @@ var UI = (function () {
     function closeEpg() {
         S.epgOpen = false;
         qs('#ov-epg').classList.add('hidden');
+        clearEpgDom();
         if (S.playerOpen && !S.browseOver) showOsd();
         else focusZone();
     }
@@ -3069,9 +3180,19 @@ var UI = (function () {
         for (var i = 0; i < S.view.length; i++) {
             if (String(S.view[i].id) === String(ctx.id)) { S.itemIdx = i; break; }
         }
-        S.page = Math.floor(S.itemIdx / pageSize());
-        renderTabs();
-        renderItems();
+        var targetPage = Math.floor(S.itemIdx / pageSize());
+        var itemsBox = qs('#items');
+        var canReuseDom = S.tab === 'live' &&
+            S.renderedTab === 'live' &&
+            S.renderedPage === targetPage &&
+            S.renderedView === S.view &&
+            S.renderedLen === S.view.length &&
+            itemsBox && itemsBox.children.length > 0;
+        S.page = targetPage;
+        if (!canReuseDom) {
+            renderTabs();
+            renderItems();
+        }
         renderInfo();
         updateHint();
         showScreen('browse');
@@ -3226,6 +3347,14 @@ var UI = (function () {
         if (S.supportOpen) return supportKey(code);
         if (code === K.BACK) { app().stopPlayer(); return true; }
         if (code >= 48 && code <= 57) { playerNumericKey(code); return true; }
+        /* Кнопка «три полоски» (MENU / TOOLS) при просмотре телеканала (в эфире или архиве)
+           вызывает программу передач и архив текущего канала, не останавливая воспроизведение. */
+        if (code === K.TOOLS && (mediaLive() || (S.playerMedia && S.playerMedia.catchup) || window.Player.isLive())) {
+            var ch = app().liveChannel ? app().liveChannel() : null;
+            if (ch) openEpg(ch);
+            else toast(T('epg.noArchive'), true, true);
+            return true;
+        }
         if (code === K.BLUE || code === K.TOOLS) {
             app().stopPlayer();
             openSettings();
@@ -3289,6 +3418,18 @@ var UI = (function () {
         if (app().checkUpdate) app().checkUpdate(false);
     }
 
+    var diagSecretBuf = '';
+    var diagSecretTimer = null;
+    var diagMacTaps = 0;
+    var diagMacTimer = null;
+
+    function resetDiagSecret() {
+        diagSecretBuf = '';
+        diagMacTaps = 0;
+        if (diagSecretTimer) { clearTimeout(diagSecretTimer); diagSecretTimer = null; }
+        if (diagMacTimer) { clearTimeout(diagMacTimer); diagMacTimer = null; }
+    }
+
     function settingsItems() {
         var newer = app().hasUpdate ? app().hasUpdate() : false;
         var latest = app().updateVersion ? app().updateVersion() : '';
@@ -3300,12 +3441,12 @@ var UI = (function () {
             {
                 k: S.macKind === 'mac' ? T('settings.mac') : 'ID',
                 v: S.mac || T('wait.macUnavailable'),
-                action: null
+                action: 'mac'
             },
             { k: T('settings.refresh'), v: '', btn: T('settings.refreshBtn'), action: 'refresh' },
             {
                 k: T('settings.updateCheck'), v: build, action: 'update', upd: newer,
-                btn: newer ? T('settings.updateBtn') : ''
+                btn: newer ? T('settings.updateBtn') : T('settings.checkBtn')
             },
             {
                 k: T('wait.actTitle'),
@@ -3333,6 +3474,7 @@ var UI = (function () {
             row.appendChild(v);
             row.style.animationDelay = (i * 45) + 'ms';
             row.setAttribute('data-i', String(i));
+            if (items[i].action) row.setAttribute('data-action', items[i].action);
             (function (idx) {
                 row.addEventListener('click', function () {
                     S.settingsIdx = idx;
@@ -3345,13 +3487,26 @@ var UI = (function () {
         }
     }
 
+    function refreshSettings() {
+        if (S.screen !== 'settings') return;
+        var prev = S.settingsIdx;
+        renderSettings();
+        focusSettings(prev);
+    }
+
     function focusSettings(i) {
         if (!S.settingsRows.length) return;
-        S.settingsIdx = Math.max(0, Math.min(S.settingsRows.length - 1, i));
+        var next = Math.max(0, Math.min(S.settingsRows.length - 1, i));
+        if (next !== S.settingsIdx) {
+            diagMacTaps = 0;
+            if (diagMacTimer) { clearTimeout(diagMacTimer); diagMacTimer = null; }
+        }
+        S.settingsIdx = next;
         focusOn(S.settingsRows[S.settingsIdx], qs('#settings-list'));
     }
 
     function closeSettings() {
+        resetDiagSecret();
         if (S.prevScreen === 'wait') showWait();
         else { showScreen('browse'); focusZone(); }
     }
@@ -3361,10 +3516,46 @@ var UI = (function () {
         var item = items[S.settingsIdx];
         var act = item && item.action;
         if (act === 'lang') { app().setLang(window.I18N.cycle(1)); return; }
-        if (act === 'refresh' || act === 'update') { app().restart(); return; }
+        if (act === 'mac') {
+            if (diagMacTimer) clearTimeout(diagMacTimer);
+            diagMacTaps++;
+            if (diagMacTaps >= 5) {
+                resetDiagSecret();
+                if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+                return;
+            }
+            diagMacTimer = setTimeout(function () { diagMacTaps = 0; diagMacTimer = null; }, 2500);
+            return;
+        }
+        if (act === 'refresh') { app().restart(); return; }
+        if (act === 'update') {
+            if (app().hasUpdate && app().hasUpdate() && app().openUpdate) {
+                app().openUpdate();
+            } else if (app().checkUpdate) {
+                app().checkUpdate(true);
+            } else {
+                app().restart();
+            }
+            return;
+        }
     }
 
     function settingsKey(code) {
+        var digit = -1;
+        if (code >= 48 && code <= 57) digit = code - 48;
+        else if (code >= 96 && code <= 105) digit = code - 96;
+        if (digit >= 0) {
+            if (diagSecretTimer) clearTimeout(diagSecretTimer);
+            diagSecretBuf = (diagSecretBuf + String(digit)).slice(-5);
+            if (diagSecretBuf === '55555') {
+                resetDiagSecret();
+                if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+                return true;
+            }
+            diagSecretTimer = setTimeout(function () { diagSecretBuf = ''; diagSecretTimer = null; }, 4000);
+            return true;
+        }
+        diagSecretBuf = '';
         if (code === K.BACK || code === K.TOOLS || code === K.BLUE) { closeSettings(); return true; }
         if (code === K.UP) { focusSettings(S.settingsIdx - 1); return true; }
         if (code === K.DOWN) { focusSettings(S.settingsIdx + 1); return true; }
@@ -3573,6 +3764,7 @@ var UI = (function () {
         loading: loading,
         loadingStop: loadingStop,
         openSettings: openSettings,
+        refreshSettings: refreshSettings,
         paintActivation: paintActivation,
         setProfileName: setProfileName,
         catalogUpdate: catalogUpdate,
