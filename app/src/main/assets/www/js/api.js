@@ -1925,6 +1925,7 @@ var API = (function () {
        жанр, рейтинг, год, страну, режиссёра и актёров — списки get_vod_streams
        этих полей не содержат. Озвучки/аудиодорожек провайдер не сообщает. */
     function vodDetails(api, item) {
+        if (item && (item.kind === 'series' || item.kind === 'episode')) return Promise.resolve(null);
         var id = item && item.id !== undefined ? String(item.id) : '';
         if (!id) return Promise.reject(new Error('no id'));
         api.detCache = api.detCache || {};

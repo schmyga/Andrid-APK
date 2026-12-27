@@ -615,22 +615,17 @@ function check(name, cond, extra) {
     document.getElementById('search-close').click();
     check('касание подсказки закрытия закрывает #ov-search', SC.searchOpen === false && document.getElementById('ov-search').classList.contains('hidden'));
 
-    // проверим новую кнопку #tab-settings в верхней полосе вкладок (клик и пульт)
+    // проверим, что кнопка Настройки убрана из #tabs, а вход в Настройки работает через меню долгого OK (openColorMenu)
     const tabSettings = document.getElementById('tab-settings');
-    check('кнопка #tab-settings видна в верхней полосе #tabs', !!tabSettings && tabSettings.style.display !== 'none');
-    tabSettings.click();
-    check('клик по #tab-settings открывает Настройки', SC.screen === 'settings');
-    W.__azKey(10009); // BACK
-    await sleep(20);
-    W.UI.setTab('series');
+    const allTabs = document.querySelectorAll('#tabs .tab');
+    check('в верхней панели #tabs только 3 раздела (ТВ / Фильмы / Сериалы), кнопка #tab-settings убрана',
+      !tabSettings && allTabs.length === 3);
+    W.__azLongPress(); // долгое нажатие OK на пульте вызывает меню цветных кнопок
     await sleep(30);
-    SC.zone = 'tabs';
-    SC.tabSettingsFocused = false;
-    W.__azKey(39); // RIGHT с крайней правой вкладки «Сериалы» → фокус на #tab-settings
-    check('стрелка ▶ с крайней правой вкладки переводит фокус на #tab-settings', SC.tabSettingsFocused === true && tabSettings.classList.contains('focused'));
-    W.__azKey(13); // ENTER → открывает Настройки
-    check('OK на #tab-settings открывает Настройки с пульта', SC.screen === 'settings');
-    W.__azKey(10009);
+    document.querySelector('#az-wheel .az-wheel-btn.blue').click(); // пункт Настройки в меню
+    await sleep(30);
+    check('долгое нажатие OK -> меню открывает Настройки без кнопки в #tabs', SC.screen === 'settings');
+    W.__azKey(10009); // BACK
     await sleep(20);
 
     // проверим режим ТВ-приставки (body.az-tv): 15 каналов на страницу, ▶/◀ листают страницы, ▲/▼ по кольцу
@@ -875,6 +870,87 @@ function check(name, cond, extra) {
     W.__azKey(10009);
     W.App.canCatchup = origCanCatchup;
     W.App.epgDeepFor = origDeep;
+
+    // регрессионный тест v1.6.1: старый localStorage['vodSeen'] от ленивой версии <=1.5.38
+    // НЕ должен вешать NEW на старые фильмы и НЕ должен поднимать старый каталог выше актуальных поступлений;
+    // а на сериалах НЕ должен вызываться get_vod_info.
+    const origReqVod = W.U.request;
+    let vodInfoCalledOnSeries = false;
+    const nowSecTest = Math.floor(Date.now() / 1000);
+    W.U.storageSet('vodSeen', {
+      base: { movies: Date.now() - 3 * 86400000, series: Date.now() - 3 * 86400000 },
+      rows: { 'movies|101': 0, 'series|1': 0 }
+    });
+    W.U.request = (url, opts) => {
+      if (String(url).indexOf('/v1/vod') >= 0) {
+        const body = JSON.parse(opts.body || '{}');
+        if (body.action === 'get_vod_categories') return Promise.resolve(W.JSON.parse('[{"category_id":"10","category_name":"Фильмы"}]'));
+        if (body.action === 'get_series_categories') return Promise.resolve(W.JSON.parse('[{"category_id":"20","category_name":"Сериалы"}]'));
+        if (body.action === 'get_vod_streams') {
+          return Promise.resolve(W.JSON.parse(JSON.stringify([
+            { stream_id: 100, name: 'Сегодняшняя Премьера', category_id: '10', _androzon_order: 0, _androzon_changed: nowSecTest, _androzon_fresh: nowSecTest },
+            { stream_id: 101, name: 'Вчерашний Актуальный', category_id: '10', _androzon_order: 1 },
+            { stream_id: 102, name: 'Старый Фильм Без Даты 1', category_id: '10', _androzon_order: 2 },
+            { stream_id: 103, name: 'Старый Фильм Без Даты 2', category_id: '10', _androzon_order: 3 }
+          ])));
+        }
+        if (body.action === 'get_series') {
+          return Promise.resolve(W.JSON.parse(JSON.stringify([
+            { series_id: 500, name: 'Новый Сериал', category_id: '20', _androzon_order: 0, _androzon_changed: nowSecTest, _androzon_fresh: nowSecTest },
+            { series_id: 1, name: 'Старый Сериал', category_id: '20', _androzon_order: 1 }
+          ])));
+        }
+        if (body.action === 'get_vod_info' && body.params && String(body.params.vod_id) === '500') {
+          vodInfoCalledOnSeries = true;
+        }
+        return Promise.resolve(W.JSON.parse('{"info":{}}'));
+      }
+      return Promise.resolve(W.JSON.parse('{}'));
+    };
+    const m24Prov = W.API.create({
+      kind: 'm3u',
+      playlists: [{ name: 'Main', url: 'http://m3u.test/list.m3u8' }],
+      vodKind: 'media24',
+      vodPass: 'TESTKEY',
+      vodUrl: 'https://app.media24.cc/json/c'
+    });
+    const m24Vod = await m24Prov.loadVod();
+    const m24Ser = await m24Prov.loadSeries();
+    const origProvDetails = await m24Prov.details(m24Ser.items[0]);
+    check('vodDetails возвращает null для сериалов и не шлёт get_vod_info',
+      origProvDetails === null && !vodInfoCalledOnSeries);
+
+    const origAppItems = W.App.items;
+    const origAppCats = W.App.cats;
+    const origAppVodTabs = W.App.vodTabs;
+    const origAppIsLoaded = W.App.isLoaded;
+    const origAppEnsureTab = W.App.ensureTab;
+    check('только сегодняшнее поступление от /v1/vod помечено newToday=true',
+      m24Vod.items[0].newToday === true && m24Vod.items[1].newToday === false &&
+      m24Vod.items[2].newToday === false && m24Vod.items[3].newToday === false);
+    W.App.vodTabs = () => ['live', 'movies', 'series'];
+    W.App.isLoaded = () => true;
+    W.App.ensureTab = () => Promise.resolve();
+    W.App.cats = (t) => (t === 'movies' ? m24Vod.cats : m24Ser.cats);
+    W.App.items = (t) => (t === 'movies' ? m24Vod.items : m24Ser.items);
+    W.UI.showBrowse();
+    W.UI.setTab('movies');
+    await sleep(40);
+    const movieCards = document.querySelectorAll('#items .card');
+    const newBadges = document.querySelectorAll('#items .card .new-badge');
+    check('список Фильмов открыт строго в актуальном порядке провайдера (Сегодняшняя Премьера -> Вчерашний Актуальный -> Старые)',
+      Se.view.map((x) => x.id).join(',') === '100,101,102,103',
+      Se.view.map((x) => x.id).join(','));
+    check('значок NEW горит ТОЛЬКО на сегодняшней премьере (1 из 4 карточек, а не на всех)',
+      movieCards.length === 4 && newBadges.length === 1,
+      'cards=' + movieCards.length + ' badges=' + newBadges.length);
+
+    W.App.items = origAppItems;
+    W.App.cats = origAppCats;
+    W.App.vodTabs = origAppVodTabs;
+    W.App.isLoaded = origAppIsLoaded;
+    W.App.ensureTab = origAppEnsureTab;
+    W.U.request = origReqVod;
   }
 
   // --- выход ---
