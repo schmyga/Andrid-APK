@@ -1100,11 +1100,17 @@ var App = (function () {
        битыми или отсутствуют. Первый заход за раздел фиксирует базовый
        состав; всё, что появится позже, получает firstSeen и значок NEW.
        Профиль сменился — учёт начинается заново. */
+    var VOD_SEEN_SCHEMA = 2;
     var vodSeenMap = null;
     function vodSeen() {
         if (vodSeenMap) return vodSeenMap;
         var m = U.storageGet('vodSeen', null);
-        if (!m || typeof m !== 'object') m = {};
+        /* Схема v2 очищает старый частичный кэш ленивых версий (<=1.5.38)
+           и массовые ложные отметки firstSeen при переходе на полный каталог. */
+        if (!m || typeof m !== 'object' || m.v !== VOD_SEEN_SCHEMA) {
+            m = { v: VOD_SEEN_SCHEMA, base: {}, rows: {} };
+            U.storageSet('vodSeen', m);
+        }
         if (!m.base || typeof m.base !== 'object') m.base = {};
         if (!m.rows || typeof m.rows !== 'object') m.rows = {};
         vodSeenMap = m;
@@ -1119,7 +1125,7 @@ var App = (function () {
         if (vodSeenSaveTimer) return;
         vodSeenSaveTimer = setTimeout(function () {
             vodSeenSaveTimer = null;
-            U.storageSet('vodSeen', vodSeenMap);
+            if (vodSeenMap) U.storageSet('vodSeen', vodSeenMap);
         }, 3000);
     }
     /* Первые GRACE_MS после первого захода каталог докачивается страницами:
@@ -1127,6 +1133,23 @@ var App = (function () {
     var VOD_SEEN_GRACE_MS = 30 * 60 * 1000;
     function stampVod(tab, list) {
         if ((tab !== 'movies' && tab !== 'series') || !list || !list.length) return;
+        /* Каталог с выделенного сервера epg.androzon.de/v1/vod уже содержит
+           централизованные метки ежедневных поступлений (_androzon_fresh /
+           _androzon_changed) и авторитетный порядок providerOrder. Локальный
+           firstSeen здесь всегда 0, чтобы старый каталог при первом открытии
+           или обновлении не помечался весь значком NEW и не всплывал наверх. */
+        var serverTracked = false;
+        for (var s = 0; s < list.length; s++) {
+            var po = list[s] && Number(list[s].providerOrder);
+            if (isFinite(po) && po < 999999999) { serverTracked = true; break; }
+        }
+        if (serverTracked) {
+            vodSeen();
+            for (var j = 0; j < list.length; j++) {
+                if (list[j]) list[j].firstSeen = 0;
+            }
+            return;
+        }
         var map = vodSeen();
         var base = map.base[tab] || 0;
         var now = Date.now();
@@ -1137,6 +1160,18 @@ var App = (function () {
             inGrace = true;
         } else {
             inGrace = now - base <= VOD_SEEN_GRACE_MS;
+        }
+        if (!inGrace && list.length >= 200) {
+            var unseen = 0;
+            for (var u = 0; u < list.length; u++) {
+                var uit = list[u];
+                if (!uit || uit.id === undefined || uit.id === null) continue;
+                if (map.rows[tab + '|' + uit.id] === undefined) unseen++;
+            }
+            if (unseen > 120 && unseen * 4 >= list.length) {
+                map.base[tab] = now;
+                inGrace = true;
+            }
         }
         var changed = false;
         for (var i = 0; i < list.length; i++) {
@@ -1494,6 +1529,7 @@ var App = (function () {
         var cutoff = edge.getTime(), out = [];
         for (var i = 0; i < all.length; i++) {
             var it = all[i] || {};
+            if (it.newToday) { out.push(it); continue; }
             var ts = Math.max((Number(it.added) || 0) * 1000, Number(it.firstSeen) || 0);
             if (ts >= cutoff && ts <= now + 86400000) out.push(it);
         }

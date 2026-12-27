@@ -64,7 +64,6 @@ var UI = (function () {
         searchOpen: false, searchQ: '', searchResults: [], searchIdx: 0,
         searchFlat: [], searchLayout: 'ru', searchLoading: false,
         searchToken: 0, searchTimer: null,
-        tabSettingsFocused: false,
         waitOkCount: 0, waitOkAt: 0
     };
 
@@ -395,13 +394,7 @@ var UI = (function () {
         qs('#wait-act-hint').textContent = T('wait.actHint');
         qs('#wait-mac-label').textContent = T('wait.macLabel');
         qsa('#tabs .tab').forEach(function (b) {
-            var dt = b.getAttribute('data-tab');
-            if (dt === '__settings') {
-                var lbl = qs('#tab-settings-label');
-                if (lbl) lbl.textContent = T('settings.title');
-                return;
-            }
-            b.textContent = T('tab.' + dt);
+            b.textContent = T('tab.' + b.getAttribute('data-tab'));
         });
         qs('#cats-title').textContent = T('cats.title');
         qs('#items-empty').textContent = T('empty');
@@ -608,11 +601,6 @@ var UI = (function () {
         var vis = visTabs();
         qsa('#tabs .tab').forEach(function (b) {
             var t = b.getAttribute('data-tab');
-            if (t === '__settings') {
-                b.style.display = '';
-                b.classList.remove('active');
-                return;
-            }
             b.style.display = vis.indexOf(t) < 0 ? 'none' : '';
             b.classList.toggle('active', t === S.tab);
         });
@@ -625,11 +613,6 @@ var UI = (function () {
     }
 
     function setTab(tab, keepCat) {
-        if (tab === '__settings') {
-            if (S.browseOver) app().stopPlayer();
-            openSettings();
-            return;
-        }
         if (visTabs().indexOf(tab) < 0) tab = 'live';
         if (S.searchQ || S.searchOpen) {
             S.searchOpen = false;
@@ -640,7 +623,6 @@ var UI = (function () {
             S.catsOpen = false;
             qs('#ov-cats').classList.add('hidden');
         }
-        S.tabSettingsFocused = false;
         S.tab = tab;
         S.tabIdx = TABS.indexOf(tab);
         S.zone = 'items';
@@ -1323,7 +1305,7 @@ var UI = (function () {
                 }
             });
 
-            if (app().details) {
+            if (app().details && !isSeries) {
                 app().details(it).then(function (d) {
                     if (!d || token !== S.infoToken) return;
                     var min = d.durSecs ? Math.max(1, Math.round(d.durSecs / 60)) : 0;
@@ -1472,12 +1454,8 @@ var UI = (function () {
         var size = pageSize();
         var local = S.itemIdx % size;
         if (S.zone === 'tabs') {
-            if (S.tabSettingsFocused) {
-                focusOn(qs('#tab-settings'), null);
-            } else {
-                var tabs = qsa('#tabs .tab');
-                focusOn(tabs[S.tabIdx], null);
-            }
+            var tabs = qsa('#tabs .tab');
+            focusOn(tabs[S.tabIdx], null);
         } else if (S.zone === 'cats') {
             var cats = qsa('#cat-list .cat');
             focusOn(cats[S.catIdx], qs('#cat-list'));
@@ -1691,14 +1669,7 @@ var UI = (function () {
             return true;
         }
         if (code === K.ENTER) {
-            if (S.zone === 'tabs') {
-                if (S.tabSettingsFocused) {
-                    S.tabSettingsFocused = false;
-                    if (S.browseOver) app().stopPlayer();
-                    openSettings();
-                }
-                return true;
-            }
+            if (S.zone === 'tabs') return true;
             if (S.zone === 'cats' && currentCatId() === '__search') { openSearch(); return true; }
             if (S.zone === 'cats' && currentCatId() === '__cats') { openCats(); return true; }
             activate();
@@ -1707,27 +1678,9 @@ var UI = (function () {
         if (code >= 48 && code <= 57) { numericKey(code); return true; }
 
         if (S.zone === 'tabs') {
-            var vis = visTabs();
-            var curPos = vis.indexOf(S.tab);
-            if (curPos < 0) curPos = 0;
-            if (code === K.LEFT) {
-                if (S.tabSettingsFocused) {
-                    S.tabSettingsFocused = false;
-                    focusZone();
-                } else {
-                    setTab(neighborTab(-1));
-                }
-            } else if (code === K.RIGHT) {
-                if (S.tabSettingsFocused) {
-                    /* уже на крайней правой кнопке Настройки */
-                } else if (curPos >= vis.length - 1) {
-                    S.tabSettingsFocused = true;
-                    focusZone();
-                } else {
-                    setTab(neighborTab(1));
-                }
-            } else if (code === K.DOWN) {
-                S.tabSettingsFocused = false;
+            if (code === K.LEFT) setTab(neighborTab(-1));
+            else if (code === K.RIGHT) setTab(neighborTab(1));
+            else if (code === K.DOWN) {
                 S.zone = 'cats';
                 focusZone();
             }
@@ -1736,18 +1689,20 @@ var UI = (function () {
 
         if (S.zone === 'cats') {
             if (code === K.UP) {
-                if (S.catIdx === 0) { S.tabSettingsFocused = false; S.zone = 'tabs'; focusZone(); }
+                if (S.catIdx === 0) { S.zone = 'tabs'; focusZone(); }
                 else moveCat(-1);
             } else if (code === K.DOWN) moveCat(1);
             else if (code === K.RIGHT) { S.zone = 'items'; focusZone(); }
-            else if (code === K.LEFT) { S.tabSettingsFocused = false; S.zone = 'tabs'; focusZone(); }
+            else if (code === K.LEFT) { S.zone = 'tabs'; focusZone(); }
             return true;
         }
 
+        if (S.tab === 'live' && !isTouchMode() && code === K.LEFT) {
+            moveLivePage(-1);
+            return true;
+        }
         if (code === K.LEFT) {
-            if (S.tab === 'live' && !isTouchMode()) {
-                moveLivePage(-1);
-            } else if (S.itemIdx % S.cols === 0) {
+            if (S.itemIdx % S.cols === 0) {
                 S.zone = 'cats';
                 focusZone();
             } else {
@@ -1765,7 +1720,6 @@ var UI = (function () {
                 if (S.itemIdx === 0) moveItem(S.view.length - 1);
                 else moveItem(-1);
             } else if (S.itemIdx < S.cols) {
-                S.tabSettingsFocused = false;
                 S.zone = 'tabs';
                 focusZone();
             } else {
@@ -2914,7 +2868,8 @@ var UI = (function () {
                 fillMovieData(d);
             }, function () {});
         }
-        app().tmdbFor(series || item, epTitle ? 'series' : 'movies').then(function (meta) {
+        var tmdb = epTitle ? Promise.resolve(null) : app().tmdbFor(item, 'movies');
+        tmdb.then(function (meta) {
             if (!meta || !S.movieOpen || S.movieItem !== item) return;
             var d2 = qs('#movie-desc');
             if (!d2.textContent && meta.plot) {
@@ -3192,6 +3147,14 @@ var UI = (function () {
     function mediaLive() { return !!(S.playerMedia && S.playerMedia.live); }
 
     function openPlayer(name, sub, media) {
+        S.detailOpen = false;
+        S.detailItem = null;
+        S.detailRows = [];
+        S.movieOpen = false;
+        S.movieItem = null;
+        S.movieBtns = [];
+        qs('#ov-detail').classList.add('hidden');
+        qs('#ov-movie').classList.add('hidden');
         S.playerOpen = true;
         S.playerUi = false;
         S.playerMedia = media || {};
@@ -3199,14 +3162,6 @@ var UI = (function () {
         S.seekStep = 0;
         S.seekAt = 0;
         closeChannelList(true);
-        if (S.movieOpen) {
-            S.movieOpen = false;
-            qs('#ov-movie').classList.add('hidden');
-        }
-        if (S.detailOpen) {
-            S.detailOpen = false;
-            qs('#ov-detail').classList.add('hidden');
-        }
         S.pauseOpen = false;
         S.supportOpen = false;
         qs('#ov-support').classList.add('hidden');
