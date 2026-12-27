@@ -43,6 +43,9 @@
        ставим на DOMContentLoaded — app.js инициализируется позже в том же цикле. */
     document.addEventListener('DOMContentLoaded', function () {
         try {
+            if (document.body) {
+                document.body.classList.add(IS_TV ? 'az-tv' : 'az-touch');
+            }
             var v = B.appVersion();
             if (v && window.ANDROZON) window.ANDROZON.version = v;
             if (window.ANDROZON) window.ANDROZON.platform = 'android';
@@ -1249,6 +1252,13 @@
         var st = uiState();
         if (!st) return;
         var t = e.target;
+
+        /* экран ожидания/блокировки: касание карточки MAC проверяет активацию,
+           а 5 быстрых касаний подряд открывают журнал диагностики */
+        if (st.screen === 'wait' && t && t.closest && t.closest('.mac-card')) {
+            fireKey(13);
+            return;
+        }
 
         /* закрытие всплывающих окон на телефоне касанием фона или подсказки «закрыть» */
         if (t && t.closest) {

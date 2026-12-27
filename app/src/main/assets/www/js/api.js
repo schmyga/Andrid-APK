@@ -632,7 +632,9 @@ var API = (function () {
             items.push({
                 id: 'i' + items.length,
                 name: pending.name,
-                icon: pending.icon,
+                /* Логотип всегда берём из родного tvg-logo плейлиста.
+                   Относительные адреса разрешаем относительно самого M3U. */
+                icon: pending.icon ? absoluteUrl(pending.icon, base) : '',
                 epgId: pending.epgId,
                 streamId: streamIdFromUrl(src),
                 cat: pending.group || U.tr('cat.allChannels'),
@@ -670,6 +672,7 @@ var API = (function () {
                     it.id = 'p' + r + '-' + it.rawId;
                     it.num = channels.length + 1;
                     it.epgUrl = res.epgUrl || '';
+                    it.sourceUrl = res.sourceUrl || '';
                     it.list = res.name || '';
                     channels.push(it);
                     if (!catMap[it.cat]) {
@@ -709,7 +712,7 @@ var API = (function () {
     M3U.prototype.loadList = function (list, timeout) {
         var p = U.request(list.url, { type: 'text', timeout: timeout || 30000 }).then(function (text) {
             var parsed = parseM3U(text, false, list.url);
-            return { items: parsed.items, epgUrl: parsed.epgUrl, name: list.name || '' };
+            return { items: parsed.items, epgUrl: parsed.epgUrl, name: list.name || '', sourceUrl: list.url };
         });
         if (this.lists.length > 1) p = p.catch(function () { return null; });
         return p;
@@ -1352,7 +1355,12 @@ var API = (function () {
             quality: m24Str(raw, ['quality', 'format', 'resolution', 'video_quality', 'quality_name']),
             lang: m24Str(raw, ['lang', 'language', 'original_language']),
             dur: raw.duration || 0,
-            added: m24Time(raw),
+            /* Для сериалов важнее обновление/новая серия, чем дата создания
+               карточки сериала. Так актуальный сериал поднимается первым. */
+            added: kind === 'series'
+                ? m24Time(raw, ['updated', 'updated_at', 'last_modified', 'modified',
+                    'added', 'add_date', 'date_added', 'created', 'created_at', 'date'])
+                : m24Time(raw),
             kind: kind,
             fid: fid,
             url: raw.url || ''
@@ -1467,16 +1475,35 @@ var API = (function () {
         var timeout = (optsOverride && optsOverride.timeout) || 30000;
         var retries = (optsOverride && optsOverride.retries !== undefined) ? optsOverride.retries : 2;
         return requestRetry(function () {
-            var url = self.base + '/player_api.php?username=' + enc(self.key) +
-                '&password=' + enc(self.key) +
-                (action ? '&action=' + action : '') + (extra || '') +
-                /* каталог просим мимо кэша: иначе новые фильмы не появляются */
-                '&_=' + Date.now();
-            return U.request(url, {
-                type: 'json',
-                timeout: timeout,
-                headers: { 'Cache-Control': 'no-cache' }
-            });
+            var direct = function () {
+                var url = self.base + '/player_api.php?username=' + enc(self.key) +
+                    '&password=' + enc(self.key) +
+                    (action ? '&action=' + action : '') + (extra || '') +
+                    '&_=' + Date.now();
+                return U.request(url, {
+                    type: 'json', timeout: timeout,
+                    headers: { 'Cache-Control': 'no-cache' }
+                });
+            };
+            /* The key travels only in an HTTPS POST body and is never persisted
+               by the VPS. Cached metadata removes repeated huge catalogue
+               downloads; playback URLs are still built locally with this key. */
+            var api = String((window.ANDROZON && window.ANDROZON.epgApi) || '').replace(/\/+$/, '');
+            if (!api || !action) return direct();
+            var params = {}, query = String(extra || '').replace(/^&/, '').split('&');
+            for (var i = 0; i < query.length; i++) {
+                if (!query[i]) continue;
+                var pair = query[i].split('=');
+                var name = decodeURIComponent(pair.shift() || '');
+                if (name === 'category_id' || name === 'series_id' || name === 'vod_id') {
+                    params[name] = decodeURIComponent(pair.join('=') || '');
+                }
+            }
+            return U.request(api + '/v1/vod', {
+                method: 'POST', type: 'json', timeout: Math.max(timeout, 60000),
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key: self.key, action: action, params: params, compact: true })
+            }).catch(function () { return direct(); });
         }, retries, 1200);
     };
 
@@ -1525,15 +1552,68 @@ var API = (function () {
         return self.catsP[tab];
     };
 
+    function m24PrepareAll(cats, items, tab) {
+        cats = cats || [];
+        items = items || [];
+        var newCats = {}, newCatNames = [];
+        for (var c = 0; c < cats.length; c++) {
+            var name = String(cats[c].name || '');
+            var standardNew = /(?:новинки|новые\s+(?:поступления|фильмы|сериалы)|последн[^,]{0,24}добав|new\s+arrivals|latest|recent|neuheiten|aktuell)/i.test(name);
+            /* Series providers often call the daily batch simply «Обновления»
+               or «Добавленные сериалы», rather than «Новые сериалы». */
+            var seriesNew = tab === 'series' &&
+                (/(?:сериал[^,]{0,28}(?:нов|обнов|добав)|(?:нов|обнов|добав)[^,]{0,28}сериал)/i.test(name) ||
+                 /^\s*(?:новое|обновления|добавленные)\s*$/i.test(name));
+            if (standardNew || seriesNew) {
+                newCats[String(cats[c].id)] = 1;
+                newCatNames.push(name);
+            }
+        }
+        var nowSec = Math.floor(Date.now() / 1000), fresh = [], rest = [], seen = {}, ordered = [];
+        /* Prefer the copy from the provider's new category when a title is
+           duplicated in several collections. */
+        for (var p = 0; p < items.length; p++) if (items[p] && newCats[String(items[p].cat)]) ordered.push(items[p]);
+        for (var q = 0; q < items.length; q++) if (items[q] && !newCats[String(items[q].cat)]) ordered.push(items[q]);
+        for (var i = 0; i < ordered.length; i++) {
+            var it = ordered[i];
+            if (!it) continue;
+            /* Media24 repeats one title under several category/collection IDs.
+               In «Все» it must be one card; the first provider occurrence wins. */
+            var titleKey = String(it.name || '').toLowerCase().replace(/ё/g, 'е')
+                .replace(/[^0-9a-zа-я]+/gi, '');
+            var key = String(it.kind || '') + '|' + titleKey + '|' + String(it.year || '');
+            if (!titleKey) key = String(it.kind || '') + '|id|' + String(it.id);
+            if (seen[key]) continue;
+            seen[key] = 1;
+            if (newCats[String(it.cat)]) {
+                it.added = Math.max(Number(it.added || 0), nowSec);
+                it.newToday = true;
+                it.providerNew = true;
+                fresh.push(it);
+            } else {
+                rest.push(it);
+            }
+        }
+        /* The provider's own daily-new category is authoritative. Keep its
+           order, then append the remaining catalogue in original order. */
+        var out = fresh.concat(rest);
+        for (var o = 0; o < out.length; o++) out[o].providerOrder = o;
+        if (U.log) U.log('I', 'vod', String(tab || 'catalogue') + ' daily · categories=' +
+            (newCatNames.join(', ') || 'none') + ' · fresh=' + fresh.length + ' · total=' + out.length);
+        return out;
+    }
+
     M24Json.prototype.loadVod = function () {
-        return this.loadCats('movies').then(function (cats) {
-            return { cats: cats, items: [], lazy: true };
+        var self = this;
+        return Promise.all([self.loadCats('movies'), self.fetchAll('movies')]).then(function (parts) {
+            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1], 'movies'), lazy: false };
         });
     };
 
     M24Json.prototype.loadSeries = function () {
-        return this.loadCats('series').then(function (cats) {
-            return { cats: cats, items: [], lazy: true };
+        var self = this;
+        return Promise.all([self.loadCats('series'), self.fetchAll('series')]).then(function (parts) {
+            return { cats: parts[0], items: m24PrepareAll(parts[0], parts[1], 'series'), lazy: false };
         });
     };
 
@@ -1552,7 +1632,9 @@ var API = (function () {
             year: s.year || '',
             genre: s.genre || '',
             plot: s.plot || '',
-            added: m24Time(s),
+            added: Number(s._androzon_changed || 0) || m24Time(s),
+            newToday: !!s._androzon_fresh,
+            providerOrder: Number(s._androzon_order === undefined ? 999999999 : s._androzon_order),
             kind: 'movie'
         };
         it.url = this.streamUrl(it);
@@ -1583,7 +1665,9 @@ var API = (function () {
             rating: s.rating || '',
             year: m24Year(s),
             genre: s.genre || '',
-            added: m24Time(s),
+            added: Number(s._androzon_changed || 0) || m24Time(s),
+            newToday: !!s._androzon_fresh,
+            providerOrder: Number(s._androzon_order === undefined ? 999999999 : s._androzon_order),
             kind: 'series'
         };
         if (inner) {

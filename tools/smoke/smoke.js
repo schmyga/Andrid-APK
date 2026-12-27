@@ -581,7 +581,7 @@ function check(name, cond, extra) {
     W.UI.closePlayer();
   }
 
-  // --- телефон: выбор категорий и поиска в видеотеке (Фильмы) ---
+  // --- телефон: выбор категорий и поиска в видеотеке (Фильмы) + кнопка Настройки в #tabs ---
   {
     const SC = W.UI.state;
     const origCats = W.App.cats;
@@ -600,19 +600,59 @@ function check(name, cond, extra) {
     W.UI.showBrowse();
     W.UI.setTab('movies', true);
     await sleep(60);
-    const catRow = document.querySelector('#cat-list [data-i="2"]'); // «Категории» (__cats)
-    check('строка «Категории» отрендерена в Фильмах', !!catRow && SC.cats[2] && SC.cats[2].id === '__cats');
+    check('видеотека по умолчанию открыта в «Все» (__all)', SC.cats[0] && SC.cats[0].id === '__all' && SC.catIdx === 0 && SC.view.length === 2);
+    const catRow = document.querySelector('#cat-list [data-i="3"]'); // «Категории» (__cats)
+    check('строка «Категории» отрендерена в Фильмах', !!catRow && SC.cats[3] && SC.cats[3].id === '__cats');
     catRow.click();
     check('касание «Категории» на телефоне открывает окно #ov-cats', SC.catsOpen === true && !document.getElementById('ov-cats').classList.contains('hidden'));
     const tiles = document.querySelectorAll('#ov-cats-grid .cattile');
-    check('плитки категорий созданы (Новые, Все, Боевики, Комедии)', tiles.length === 4, tiles.length);
-    tiles[2].click(); // «Боевики»
+    check('плитки категорий созданы (Все, Боевики, Комедии — без искусственной «Новые»)', tiles.length === 3, tiles.length);
+    tiles[1].click(); // «Боевики»
     check('касание плитки «Боевики» выбирает категорию и фильтрует фильмы', SC.catsOpen === false && SC.chosen.movies && SC.chosen.movies.id === 'act' && SC.view.length === 1 && SC.view[0].id === 'm1', JSON.stringify(SC.view));
-    const searchRow = document.querySelector('#cat-list [data-i="0"]'); // «Поиск» (__search)
+    const searchRow = document.querySelector('#cat-list [data-i="1"]'); // «Поиск» (__search)
     searchRow.click();
     check('касание «Поиск» на телефоне открывает экранную клавиатуру #ov-search', SC.searchOpen === true && !document.getElementById('ov-search').classList.contains('hidden'));
     document.getElementById('search-close').click();
     check('касание подсказки закрытия закрывает #ov-search', SC.searchOpen === false && document.getElementById('ov-search').classList.contains('hidden'));
+
+    // проверим новую кнопку #tab-settings в верхней полосе вкладок (клик и пульт)
+    const tabSettings = document.getElementById('tab-settings');
+    check('кнопка #tab-settings видна в верхней полосе #tabs', !!tabSettings && tabSettings.style.display !== 'none');
+    tabSettings.click();
+    check('клик по #tab-settings открывает Настройки', SC.screen === 'settings');
+    W.__azKey(10009); // BACK
+    await sleep(20);
+    W.UI.setTab('series');
+    await sleep(30);
+    SC.zone = 'tabs';
+    SC.tabSettingsFocused = false;
+    W.__azKey(39); // RIGHT с крайней правой вкладки «Сериалы» → фокус на #tab-settings
+    check('стрелка ▶ с крайней правой вкладки переводит фокус на #tab-settings', SC.tabSettingsFocused === true && tabSettings.classList.contains('focused'));
+    W.__azKey(13); // ENTER → открывает Настройки
+    check('OK на #tab-settings открывает Настройки с пульта', SC.screen === 'settings');
+    W.__azKey(10009);
+    await sleep(20);
+
+    // проверим режим ТВ-приставки (body.az-tv): 15 каналов на страницу, ▶/◀ листают страницы, ▲/▼ по кольцу
+    document.body.classList.remove('az-touch');
+    document.body.classList.add('az-tv');
+    const tvChannels = [];
+    for (let ci = 1; ci <= 35; ci++) tvChannels.push({ id: 'tv' + ci, num: String(ci), name: 'TV ' + ci });
+    W.App.cats = (tab) => (tab === 'live' ? [{ id: 'g1', name: 'Общие' }] : []);
+    W.App.items = (tab) => (tab === 'live' ? tvChannels : []);
+    W.UI.setTab('live');
+    await sleep(40);
+    const renderedTvRows = document.querySelectorAll('#items .row').length;
+    check('в режиме ТВ-приставки (az-tv) рендерится ровно 15 каналов на экран', renderedTvRows === 15, renderedTvRows);
+    W.__azKey(39); // RIGHT → следующая страница (+15)
+    check('стрелка ▶ в списке ТВ на приставке листает на страницу 2 (канал #16, idx=15)', SC.itemIdx === 15 && SC.page === 1, 'idx=' + SC.itemIdx);
+    W.__azKey(37); // LEFT → назад на страницу 1 (idx=0)
+    check('стрелка ◀ возвращает на страницу 1 (idx=0)', SC.itemIdx === 0 && SC.page === 0, 'idx=' + SC.itemIdx);
+    W.__azKey(38); // UP на 0-м канале → кольцо в конец (idx=34)
+    check('стрелка ▲ на первом канале на приставке переходит по кольцу на последний (idx=34)', SC.itemIdx === 34, 'idx=' + SC.itemIdx);
+    document.body.classList.remove('az-tv');
+    document.body.classList.add('az-touch');
+
     W.App.cats = origCats;
     W.App.items = origItems;
     W.App.isLoaded = origIsLoaded;
@@ -816,6 +856,24 @@ function check(name, cond, extra) {
     check('закрытие #ov-epg освобождает DOM (#epg-list пуст)',
       Se.epgOpen === false && epgBox.children.length === 0,
       'afterClose=' + epgBox.children.length);
+    // проверим новую конфигурацию epg.androzon.de, noGuideSlots для каналов без гида и мост U.log -> FlightRecorder
+    check('выделенный EPG-сервер настроен в ANDROZON.epgApi', W.ANDROZON.epgApi === 'https://epg.androzon.de', W.ANDROZON.epgApi);
+    W.U.log('I', 'epg', 'compact-loaded-test');
+    check('U.log пробрасывается в нативный Android FlightRecorder (diagLog)',
+      diagLogs.some((d) => d[0] === 'AZ-EPG' && d[1].indexOf('compact-loaded-test') >= 0));
+
+    const origCanCatchup = W.App.canCatchup;
+    W.App.epgDeepFor = () => Promise.resolve([]);
+    W.App.canCatchup = () => true;
+    Se.view = [{ id: 'ch_noguide', name: 'Архивный без гида', num: '2', archive: 3, catchup: 'default' }];
+    Se.itemIdx = 0;
+    W.__azKey(415);
+    await sleep(30);
+    check('канал с архивом без программы получает 30-минутные синтетические слоты noGuideSlots()',
+      Se.epgOpen === true && Se.epgList.length > 50 && Se.epgList[0].synthetic === true,
+      'slots=' + Se.epgList.length);
+    W.__azKey(10009);
+    W.App.canCatchup = origCanCatchup;
     W.App.epgDeepFor = origDeep;
   }
 

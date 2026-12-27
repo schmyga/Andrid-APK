@@ -151,7 +151,39 @@ body.az-touch #scr-browse #info .iposter, body.az-touch #scr-browse #info .ititl
 }
 .az-seekbtns button:active { background: rgba(74,64,52,.95); border-color: #e8b54a; }
 
-/* На телефоне список серий и плитки категорий прокручиваются пальцем */
+/* На телефоне список серий и плитки категорий прокручиваются пальцем,
+   а строки каналов остаются крупными (88px) для удобного попадания пальцем.
+   На ТВ-приставке (body.az-tv) строки компактные (58px, 15 на экран без скролла). */
+body.az-touch .row { height: 88px; border-radius: 10px; }
+body.az-touch .row .icobox { width: 64px; height: 64px; flex: 0 0 64px; margin-right: 22px; }
+body.az-tv #scr-browse #items { overflow-y: hidden; }
+
+/* Кнопка «⚙ Настройки» в верхней полосе рядом с вкладками (пульт без цветных кнопок + телефон) */
+.tab.tab-settings {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: 14px;
+    padding: 0 22px;
+    border: 2px solid rgba(214, 203, 187, .2);
+    color: #c5bba9;
+}
+.tab.tab-settings .tab-gear {
+    font-size: 24px;
+    line-height: 1;
+}
+.tab.tab-settings.focused {
+    background: #403930;
+    color: #fff;
+    border-color: #d6cbbb;
+}
+.tab.tab-settings:active {
+    background: #4b4137;
+    border-color: #e8b54a;
+}
+
+#ov-loading { z-index: 78; }
+
 body.az-touch .detail-body,
 body.az-touch .cats-grid {
     overflow-y: auto;

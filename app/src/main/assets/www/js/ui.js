@@ -51,17 +51,21 @@ var UI = (function () {
         numBuf: '',
         numTimer: null,
         infoToken: 0,
+        infoEnrichTimer: null,
         toastTimer: null,
         seekStep: 0, seekAt: 0,
         reminders: [], reminderTimer: null, reminderHide: null,
         catLoading: false,
+        catalogLoading: false,
         moreLoading: false,
         chosen: { movies: null, series: null },
         catsOpen: false, catsIdx: 0, catsTiles: [],
         scan: {},
         searchOpen: false, searchQ: '', searchResults: [], searchIdx: 0,
         searchFlat: [], searchLayout: 'ru', searchLoading: false,
-        searchToken: 0, searchTimer: null
+        searchToken: 0, searchTimer: null,
+        tabSettingsFocused: false,
+        waitOkCount: 0, waitOkAt: 0
     };
 
     function app() { return window.App; }
@@ -243,8 +247,17 @@ var UI = (function () {
         IS_TV_DEVICE = !!(window.AndrozonNative && window.AndrozonNative.isTv && window.AndrozonNative.isTv());
     } catch (eTv) {}
 
+    function isTouchMode() {
+        if (document.body && document.body.classList) {
+            if (document.body.classList.contains('az-touch')) return true;
+            if (document.body.classList.contains('az-tv')) return false;
+        }
+        return !IS_TV_DEVICE;
+    }
+
     function pageSize() {
-        return S.tab === 'live' ? (IS_TV_DEVICE ? 50 : 100) : (IS_TV_DEVICE ? 40 : 60);
+        if (S.tab === 'live') return isTouchMode() ? 100 : 15;
+        return 60;
     }
 
     /* #app масштабируется через transform: rect-координаты уже уменьшены,
@@ -382,7 +395,13 @@ var UI = (function () {
         qs('#wait-act-hint').textContent = T('wait.actHint');
         qs('#wait-mac-label').textContent = T('wait.macLabel');
         qsa('#tabs .tab').forEach(function (b) {
-            b.textContent = T('tab.' + b.getAttribute('data-tab'));
+            var dt = b.getAttribute('data-tab');
+            if (dt === '__settings') {
+                var lbl = qs('#tab-settings-label');
+                if (lbl) lbl.textContent = T('settings.title');
+                return;
+            }
+            b.textContent = T('tab.' + dt);
         });
         qs('#cats-title').textContent = T('cats.title');
         qs('#items-empty').textContent = T('empty');
@@ -550,11 +569,24 @@ var UI = (function () {
     }
 
     function waitKey(code) {
-        if (code === K.BACK) { showExit(); return true; }
-        if (code === K.LEFT) { app().setLang(window.I18N.cycle(-1)); return true; }
-        if (code === K.RIGHT) { app().setLang(window.I18N.cycle(1)); return true; }
-        if (code === K.ENTER) { app().checkSettings(); return true; }
-        if (code === K.TOOLS || code === K.INFO || code === K.BLUE) { openSettings(); return true; }
+        if (code === K.BACK) { S.waitOkCount = 0; showExit(); return true; }
+        if (code === K.LEFT) { S.waitOkCount = 0; app().setLang(window.I18N.cycle(-1)); return true; }
+        if (code === K.RIGHT) { S.waitOkCount = 0; app().setLang(window.I18N.cycle(1)); return true; }
+        if (code === K.ENTER) {
+            var now = Date.now();
+            if (now - (S.waitOkAt || 0) < 2500) S.waitOkCount = (S.waitOkCount || 0) + 1;
+            else S.waitOkCount = 1;
+            S.waitOkAt = now;
+            if (S.waitOkCount >= 5) {
+                S.waitOkCount = 0;
+                if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+                return true;
+            }
+            app().checkSettings();
+            return true;
+        }
+        if (code === K.TOOLS || code === K.INFO || code === K.BLUE) { S.waitOkCount = 0; openSettings(); return true; }
+        S.waitOkCount = 0;
         return true;
     }
 
@@ -576,12 +608,28 @@ var UI = (function () {
         var vis = visTabs();
         qsa('#tabs .tab').forEach(function (b) {
             var t = b.getAttribute('data-tab');
+            if (t === '__settings') {
+                b.style.display = '';
+                b.classList.remove('active');
+                return;
+            }
             b.style.display = vis.indexOf(t) < 0 ? 'none' : '';
             b.classList.toggle('active', t === S.tab);
         });
     }
 
+    function tabLoadingText(tab) {
+        return tab === 'movies' || tab === 'series'
+            ? T('loading.library')
+            : T('loading.tab', { name: tabName(tab).toLowerCase() });
+    }
+
     function setTab(tab, keepCat) {
+        if (tab === '__settings') {
+            if (S.browseOver) app().stopPlayer();
+            openSettings();
+            return;
+        }
         if (visTabs().indexOf(tab) < 0) tab = 'live';
         if (S.searchQ || S.searchOpen) {
             S.searchOpen = false;
@@ -592,13 +640,14 @@ var UI = (function () {
             S.catsOpen = false;
             qs('#ov-cats').classList.add('hidden');
         }
+        S.tabSettingsFocused = false;
         S.tab = tab;
         S.tabIdx = TABS.indexOf(tab);
         S.zone = 'items';
         S.itemIdx = 0;
         S.page = 0;
         renderTabs();
-        if (!app().isLoaded(tab)) loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+        if (!app().isLoaded(tab)) loading(tabLoadingText(tab));
         app().ensureTab(tab).then(function () {
             loadingStop();
             applyData(tab, keepCat ? S.catIdx : 0);
@@ -611,7 +660,7 @@ var UI = (function () {
             function retryTab(attempt) {
                 setTimeout(function () {
                     if (S.tab !== tab || S.screen !== 'browse') return;
-                    if (!app().isLoaded(tab)) loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+                    if (!app().isLoaded(tab)) loading(tabLoadingText(tab));
                     app().ensureTab(tab).then(function () {
                         loadingStop();
                         if (S.tab !== tab || S.screen !== 'browse') return;
@@ -646,7 +695,7 @@ var UI = (function () {
             if (!si.done) app().ensureNew(tab).catch(function () {});
             return;
         }
-        loading(T('loading.tab', { name: tabName(tab).toLowerCase() }));
+        loading(tabLoadingText(tab));
         var idx = 0;
         function loadFirstNonEmpty() {
             if (S.tab !== tab || S.screen !== 'browse') {
@@ -714,19 +763,24 @@ var UI = (function () {
             S.cats = cats;
             return;
         }
+        /* Видеотека всегда открывается с полного каталога в исходном порядке
+           провайдера. Отдельной искусственной категории «Новые» больше нет:
+           сегодняшние поступления отмечаются NEW прямо в «Все». */
         S.cats = [
+            { id: '__all', name: T('cat.all') },
             { id: '__search', name: T('cat.search') },
             { id: '__fav', name: T('cat.fav') },
             { id: '__cats', name: T('cat.cats') }
         ];
         var ch = S.chosen[tab];
-        if (ch) S.cats.push({ id: ch.id, name: ch.name });
+        if (ch && ch.id !== '__all') S.cats.push({ id: ch.id, name: ch.name });
     }
 
     function applyData(tab, keepCat, focus) {
         var prevId = keepCat && S.cats[S.catIdx] ? S.cats[S.catIdx].id : '';
         buildCatList(tab);
-        S.catIdx = tab === 'live' ? Math.min(2, S.cats.length - 1) : 0;
+        /* ТВ и видеотека всегда открываются в «Все», а не в первой группе провайдера. */
+        S.catIdx = 0;
         if (prevId) {
             for (var i = 0; i < S.cats.length; i++) {
                 if (String(S.cats[i].id) === String(prevId)) { S.catIdx = i; break; }
@@ -734,6 +788,22 @@ var UI = (function () {
         }
         renderCats();
         applyFilter(true);
+        /* В группе «Все» сохраняем позицию последнего/уже играющего канала,
+           чтобы после запуска список не прыгал на канал №1. */
+        if (tab === 'live' && app().liveContext) {
+            var liveCtx = app().liveContext();
+            if (liveCtx && liveCtx.id !== undefined && liveCtx.id !== null) {
+                for (var li = 0; li < S.view.length; li++) {
+                    if (String(S.view[li].id) === String(liveCtx.id)) {
+                        S.itemIdx = li;
+                        S.page = Math.floor(li / pageSize());
+                        renderItems();
+                        renderInfo();
+                        break;
+                    }
+                }
+            }
+        }
         /* фоновые перерисовки не должны уводить фокус из открытого окна
            (карточка сериала/фильма) на сетку под ним */
         if (focus !== false && !overlayOpen()) focusZone();
@@ -756,6 +826,8 @@ var UI = (function () {
                 app().ensureCat(S.tab, cat.id).then(function () {
                     S.catLoading = false;
                     loadingStop();
+                    if (U.log) U.log('I', 'vod', S.tab + ' category loaded · ' + cat.name +
+                        ' · items=' + ((app().items(S.tab) || []).length));
                     applyFilter(true);
                     if (!overlayOpen()) focusZone();
                 }, function () {
@@ -772,6 +844,22 @@ var UI = (function () {
         }
 
         var all = app().items(S.tab) || [];
+        if (!S.searchQ && cat && (cat.id === '__all' || cat.id === '__new') && app().scanInfo && app().ensureNew) {
+            var scan = app().scanInfo(S.tab);
+            if (!scan.done && !S.catalogLoading) {
+                S.catalogLoading = true;
+                loading(tabLoadingText(S.tab));
+                app().ensureNew(S.tab).then(function () {
+                    S.catalogLoading = false;
+                    loadingStop();
+                    if (S.screen === 'browse') applyFilter(true);
+                }, function () {
+                    S.catalogLoading = false;
+                    loadingStop();
+                    toast(T('err.vod'), true);
+                });
+            }
+        }
         if (S.searchQ) {
             S.view = sortNewest(S.searchResults.slice());
         } else if (!cat || cat.id === '__all' || cat.id === '__search') {
@@ -785,7 +873,10 @@ var UI = (function () {
         } else {
             S.view = [];
             for (var i = 0; i < all.length; i++) {
-                if (all[i].cat === cat.id) S.view.push(all[i]);
+                if (String(all[i].cat) === String(cat.id)) S.view.push(all[i]);
+            }
+            if (!S.view.length && all.length && app().catReady && app().catReady(S.tab, cat.id)) {
+                S.view = all.slice();
             }
             /* провайдер добавляет свежее в начало страницы, но при подгрузке
                новых страниц порядок сбивается — свежие всегда держим сверху */
@@ -797,34 +888,31 @@ var UI = (function () {
         updateHint();
     }
 
-    /* По дате добавления. Если дат нет (M3U, часть Media24), сохраняем
-       исходный порядок — провайдер уже отдал новые первыми. Локальные
-       firstSeen тоже участвуют: свежее поднимается наверх. */
+    /* Сортируем только по собственной дате элемента. Бездаточный сериал не
+       наследует дату соседнего фильма — NEW не размножается, а реально
+       обновлённый элемент остаётся наверху. При отсутствии даты сохраняем
+       исходный порядок провайдера (Media24 обычно уже отдаёт актуальное первым). */
     function sortNewest(list) {
         if (!list.length) return list;
-        /* у новинок дата часто пропущена: наследуем её от ближайшего
-           датированного соседа ниже по списку провайдера, чтобы новинки
-           не тонули под старыми датированными фильмами */
-        var inherits = [];
-        var lastTs = 0;
-        for (var i = list.length - 1; i >= 0; i--) {
+        var rows = [], dated = false, providerOrdered = false;
+        for (var i = 0; i < list.length; i++) {
             var ts = freshTs(list[i]);
-            if (ts > 0) lastTs = ts;
-            inherits[i] = lastTs;
+            if (ts > 0) dated = true;
+            var providerOrder = Number(list[i] && list[i].providerOrder);
+            if (isFinite(providerOrder) && providerOrder < 999999999) providerOrdered = true;
+            rows.push({ it: list[i], ts: ts, ord: i, providerOrder: providerOrder });
         }
-        var dated = false;
-        for (var j = 0; j < inherits.length; j++) {
-            if (inherits[j] > 0) { dated = true; break; }
-        }
-        if (!dated) return list;
-        var rows = [];
-        for (var k = 0; k < list.length; k++) rows.push({ it: list[k], ts: inherits[k], ord: k });
+        if (!dated && !providerOrdered) return list;
         rows.sort(function (a, b) {
-            if (a.ts !== b.ts) return b.ts - a.ts;
-            return a.ord - b.ord;
+            if (a.ts && b.ts && a.ts !== b.ts) return b.ts - a.ts;
+            if (a.ts && !b.ts) return -1;
+            if (!a.ts && b.ts) return 1;
+            var ao = isFinite(a.providerOrder) ? a.providerOrder : 999999999;
+            var bo = isFinite(b.providerOrder) ? b.providerOrder : 999999999;
+            return ao !== bo ? ao - bo : a.ord - b.ord;
         });
         var out = [];
-        for (var m = 0; m < rows.length; m++) out.push(rows[m].it);
+        for (var j = 0; j < rows.length; j++) out.push(rows[j].it);
         return out;
     }
 
@@ -913,18 +1001,32 @@ var UI = (function () {
         return s ? s.charAt(0) : '•';
     }
 
+    var CHANNEL_FALLBACK_ICON = 'images/icon.png';
+
+    /* Единый fallback для всех изображений телеканала. Если внешний адрес
+       отсутствует или сломан, в любом месте интерфейса показываем AndrozonTV. */
+    function setChannelLogo(img, url, placeholder) {
+        if (!img) return;
+        var fallback = placeholder || CHANNEL_FALLBACK_ICON;
+        img.setAttribute('data-channel-logo', '1');
+        img.onerror = function () {
+            if (this.getAttribute('src') !== fallback) this.setAttribute('src', fallback);
+            else this.style.display = 'none';
+        };
+        img.style.display = '';
+        img.style.visibility = 'visible';
+        img.setAttribute('src', url || fallback);
+    }
+
     /* логотип с плиткой-инициалом: провайдер может не отдавать иконку */
     function logoBox(item, cls) {
         var box = el('span', 'icobox' + (cls ? ' ' + cls : ''));
         box.appendChild(el('span', 'icoph', initialOf(item && item.name)));
-        if (item && item.icon) {
-            var img = el('img', 'icoimg');
-            img.setAttribute('alt', '');
-            img.onload = function () { box.firstChild.style.display = 'none'; };
-            img.onerror = function () { img.style.display = 'none'; };
-            img.setAttribute('src', item.icon);
-            box.appendChild(img);
-        }
+        var img = el('img', 'icoimg');
+        img.setAttribute('alt', '');
+        img.onload = function () { box.firstChild.style.display = 'none'; };
+        setChannelLogo(img, item && item.icon);
+        box.appendChild(img);
         return box;
     }
 
@@ -938,6 +1040,9 @@ var UI = (function () {
         if (!text && nn.next) {
             text = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
         }
+        /* Compact endpoint уже присылает актуальную/следующую пару. Даже при
+           расхождении часов TV не заменяем валидный заголовок на «нет программы». */
+        if (!text && list[0]) text = U.fmtClock(list[0].start) + ' · ' + list[0].title;
         return text;
     }
 
@@ -1020,10 +1125,15 @@ var UI = (function () {
         }
     }
 
-    /* Свежее поступление: провайдер отдаёт added в секундах, а если даты
-       нет или она битая — локальная метка первого появления (firstSeen).
-       Значок NEW висит неделю — «новинки» за сегодня-вчера видно сразу. */
-    var NEW_MS = 7 * 86400000;
+    /* NEW действует только для текущего ежедневного поступления. Провайдер
+       публикует обновление около 07:00 по Германии; после следующего рубежа
+       вчерашние карточки остаются в каталоге, но теряют значок. */
+    function newWindowStart(now) {
+        var edge = new Date(now);
+        edge.setHours(7, 0, 0, 0);
+        if (now < edge.getTime()) edge.setDate(edge.getDate() - 1);
+        return edge.getTime();
+    }
     function freshTs(item) {
         if (!item) return 0;
         var added = (item.added || 0) * 1000;
@@ -1031,10 +1141,11 @@ var UI = (function () {
         return Math.max(added, seen);
     }
     function isFresh(item) {
+        if (item && item.newToday) return true;
         var ts = freshTs(item);
         if (!ts) return false;
         var now = Date.now();
-        return ts >= now - NEW_MS && ts <= now + 86400000;
+        return ts >= newWindowStart(now) && ts <= now + 3600000;
     }
 
     function renderCard(item, idx) {
@@ -1061,7 +1172,7 @@ var UI = (function () {
     function updateHint() {
         var txt;
         if (S.searchQ) txt = T('hint.search', { q: S.searchQ, n: S.view.length });
-        else if (S.tab === 'live') txt = T('hint.live');
+        else if (S.tab === 'live') txt = isTouchMode() ? T('hint.liveTouch') : T('hint.live');
         else if (S.tab === 'movies') txt = T('hint.movies');
         else txt = T('hint.series');
 
@@ -1100,7 +1211,9 @@ var UI = (function () {
 
         var img = el('img', 'iposter');
         img.setAttribute('alt', '');
-        if (it.icon) {
+        if (S.tab === 'live') {
+            setChannelLogo(img, it.icon);
+        } else if (it.icon) {
             img.setAttribute('src', it.icon);
             img.onerror = function () { this.style.visibility = 'hidden'; };
         } else {
@@ -1133,6 +1246,9 @@ var UI = (function () {
                 } else if (nn.next) {
                     line1.textContent = T('epg.soon', { t: U.fmtClock(nn.next.start) }) + ' · ' + nn.next.title;
                     line2.textContent = nn.later ? U.fmtClock(nn.later.start) + ' · ' + nn.later.title : '';
+                } else if (list && list[0]) {
+                    line1.textContent = U.fmtClock(list[0].start) + ' · ' + list[0].title;
+                    line2.textContent = list[1] ? U.fmtClock(list[1].start) + ' · ' + list[1].title : '';
                 } else {
                     line1.textContent = T('epg.noData');
                     line2.textContent = '';
@@ -1183,47 +1299,51 @@ var UI = (function () {
 
         box.appendChild(el('div', 'ilabel', isSeries ? T('info.openSeries') : T('info.watch')));
 
-        app().tmdbFor(it, isSeries ? 'series' : 'movies').then(function (meta) {
-            if (!meta || token !== S.infoToken) return;
-            meta2.textContent = vodMeta({
-                rating: it.rating || meta.rating,
-                year: itemYear(it) || meta.year,
-                genres: meta.genres,
-                kind: isSeries ? T('info.series') : T('info.movie')
-            });
-            if (!desc && meta.plot) {
-                desc = el('div', 'idesc', meta.plot);
-                box.insertBefore(desc, favBox);
-            }
-            if (!it.icon && meta.poster) {
-                img.setAttribute('src', meta.poster);
-                img.style.visibility = 'visible';
-            }
-        });
-
-        /* Провайдер умеет отдавать карточку фильма (get_vod_info): описание,
-           длительность, жанр, рейтинг, год, страна, актёры. Списки этих
-           полей не содержат, поэтому спрашиваем отдельно. */
-        if (app().details) {
-            app().details(it).then(function (d) {
-                if (!d || token !== S.infoToken) return;
-                var min = d.durSecs ? Math.max(1, Math.round(d.durSecs / 60)) : 0;
+        /* Не дергаем TMDB и get_vod_info на каждую промежуточную карточку во время
+           быстрого пролистывания сетки — запрашиваем только после короткой остановки. */
+        if (S.infoEnrichTimer) { clearTimeout(S.infoEnrichTimer); S.infoEnrichTimer = null; }
+        S.infoEnrichTimer = setTimeout(function () {
+            S.infoEnrichTimer = null;
+            if (token !== S.infoToken) return;
+            app().tmdbFor(it, isSeries ? 'series' : 'movies').then(function (meta) {
+                if (!meta || token !== S.infoToken) return;
                 meta2.textContent = vodMeta({
-                    rating: it.rating || d.rating,
-                    year: itemYear(it) || d.year,
-                    genres: d.genre ? [d.genre] : null,
+                    rating: it.rating || meta.rating,
+                    year: itemYear(it) || meta.year,
+                    genres: meta.genres,
                     kind: isSeries ? T('info.series') : T('info.movie')
-                }) + (min ? ' · ' + T('detail.min', { n: min }) : '');
-                if (!desc && d.plot) {
-                    desc = el('div', 'idesc', d.plot);
+                });
+                if (!desc && meta.plot) {
+                    desc = el('div', 'idesc', meta.plot);
                     box.insertBefore(desc, favBox);
                 }
-                if (!it.icon && d.poster) {
-                    img.setAttribute('src', d.poster);
+                if (!it.icon && meta.poster) {
+                    img.setAttribute('src', meta.poster);
                     img.style.visibility = 'visible';
                 }
-            }, function () {});
-        }
+            });
+
+            if (app().details) {
+                app().details(it).then(function (d) {
+                    if (!d || token !== S.infoToken) return;
+                    var min = d.durSecs ? Math.max(1, Math.round(d.durSecs / 60)) : 0;
+                    meta2.textContent = vodMeta({
+                        rating: it.rating || d.rating,
+                        year: itemYear(it) || d.year,
+                        genres: d.genre ? [d.genre] : null,
+                        kind: isSeries ? T('info.series') : T('info.movie')
+                    }) + (min ? ' · ' + T('detail.min', { n: min }) : '');
+                    if (!desc && d.plot) {
+                        desc = el('div', 'idesc', d.plot);
+                        box.insertBefore(desc, favBox);
+                    }
+                    if (!it.icon && d.poster) {
+                        img.setAttribute('src', d.poster);
+                        img.style.visibility = 'visible';
+                    }
+                }, function () {});
+            }
+        }, 550);
     }
 
     function itemYear(item) {
@@ -1245,15 +1365,21 @@ var UI = (function () {
     function applyRowLogo(row, item) {
         if (!row || !item || !item.icon) return;
         var box = row.getElementsByClassName('icobox')[0];
-        if (!box || box.getElementsByClassName('icoimg').length) return;
+        if (!box) return;
+        var existing = box.getElementsByClassName('icoimg')[0];
+        if (existing) {
+            if (existing.getAttribute('src') === CHANNEL_FALLBACK_ICON && item.icon !== CHANNEL_FALLBACK_ICON) {
+                setChannelLogo(existing, item.icon);
+            }
+            return;
+        }
         var img = el('img', 'icoimg');
         img.setAttribute('alt', '');
         img.onload = function () {
             var ph = box.getElementsByClassName('icoph')[0];
             if (ph) ph.style.display = 'none';
         };
-        img.onerror = function () { img.style.display = 'none'; };
-        img.setAttribute('src', item.icon);
+        setChannelLogo(img, item.icon);
         box.appendChild(img);
     }
 
@@ -1346,8 +1472,12 @@ var UI = (function () {
         var size = pageSize();
         var local = S.itemIdx % size;
         if (S.zone === 'tabs') {
-            var tabs = qsa('#tabs .tab');
-            focusOn(tabs[S.tabIdx], null);
+            if (S.tabSettingsFocused) {
+                focusOn(qs('#tab-settings'), null);
+            } else {
+                var tabs = qsa('#tabs .tab');
+                focusOn(tabs[S.tabIdx], null);
+            }
         } else if (S.zone === 'cats') {
             var cats = qsa('#cat-list .cat');
             focusOn(cats[S.catIdx], qs('#cat-list'));
@@ -1367,6 +1497,35 @@ var UI = (function () {
     var focusEpgDebounced = U.debounce(ensureFocusEpg, 220);
     var lastMoveAt = 0;
     var fastMoveTimer = null;
+
+    function moveLivePage(dir) {
+        var size = pageSize();
+        var pages = Math.max(1, Math.ceil(S.view.length / size));
+        var page = Math.floor(S.itemIdx / size);
+        var next = page + dir;
+        if (next < 0) {
+            if (S.itemIdx !== 0) {
+                S.itemIdx = 0;
+                renderInfo();
+                updateHint();
+                focusZone();
+            } else {
+                S.zone = 'cats';
+                focusZone();
+            }
+            return;
+        }
+        if (next >= pages) return;
+        var local = S.itemIdx % size;
+        S.itemIdx = Math.min(S.view.length - 1, next * size + local);
+        S.page = next;
+        if (fastMoveTimer) { clearTimeout(fastMoveTimer); fastMoveTimer = null; }
+        renderItems();
+        renderInfo();
+        focusEpgDebounced();
+        updateHint();
+        focusZone();
+    }
 
     function moveItem(delta) {
         var n = S.view.length;
@@ -1532,6 +1691,14 @@ var UI = (function () {
             return true;
         }
         if (code === K.ENTER) {
+            if (S.zone === 'tabs') {
+                if (S.tabSettingsFocused) {
+                    S.tabSettingsFocused = false;
+                    if (S.browseOver) app().stopPlayer();
+                    openSettings();
+                }
+                return true;
+            }
             if (S.zone === 'cats' && currentCatId() === '__search') { openSearch(); return true; }
             if (S.zone === 'cats' && currentCatId() === '__cats') { openCats(); return true; }
             activate();
@@ -1540,32 +1707,76 @@ var UI = (function () {
         if (code >= 48 && code <= 57) { numericKey(code); return true; }
 
         if (S.zone === 'tabs') {
-            if (code === K.LEFT) setTab(neighborTab(-1));
-            else if (code === K.RIGHT) setTab(neighborTab(1));
-            else if (code === K.DOWN) { S.zone = 'cats'; focusZone(); }
+            var vis = visTabs();
+            var curPos = vis.indexOf(S.tab);
+            if (curPos < 0) curPos = 0;
+            if (code === K.LEFT) {
+                if (S.tabSettingsFocused) {
+                    S.tabSettingsFocused = false;
+                    focusZone();
+                } else {
+                    setTab(neighborTab(-1));
+                }
+            } else if (code === K.RIGHT) {
+                if (S.tabSettingsFocused) {
+                    /* уже на крайней правой кнопке Настройки */
+                } else if (curPos >= vis.length - 1) {
+                    S.tabSettingsFocused = true;
+                    focusZone();
+                } else {
+                    setTab(neighborTab(1));
+                }
+            } else if (code === K.DOWN) {
+                S.tabSettingsFocused = false;
+                S.zone = 'cats';
+                focusZone();
+            }
             return true;
         }
 
         if (S.zone === 'cats') {
             if (code === K.UP) {
-                if (S.catIdx === 0) { S.zone = 'tabs'; focusZone(); }
+                if (S.catIdx === 0) { S.tabSettingsFocused = false; S.zone = 'tabs'; focusZone(); }
                 else moveCat(-1);
             } else if (code === K.DOWN) moveCat(1);
             else if (code === K.RIGHT) { S.zone = 'items'; focusZone(); }
-            else if (code === K.LEFT) { S.zone = 'tabs'; focusZone(); }
+            else if (code === K.LEFT) { S.tabSettingsFocused = false; S.zone = 'tabs'; focusZone(); }
             return true;
         }
 
         if (code === K.LEFT) {
-            if (S.itemIdx % S.cols === 0) { S.zone = 'cats'; focusZone(); }
-            else moveItem(-1);
+            if (S.tab === 'live' && !isTouchMode()) {
+                moveLivePage(-1);
+            } else if (S.itemIdx % S.cols === 0) {
+                S.zone = 'cats';
+                focusZone();
+            } else {
+                moveItem(-1);
+            }
         } else if (code === K.RIGHT) {
-            if (S.tab === 'live') { openEpg(currentItem()); return true; }
+            if (S.tab === 'live') {
+                if (isTouchMode()) openEpg(currentItem());
+                else moveLivePage(1);
+                return true;
+            }
             if (S.itemIdx + 1 < S.view.length) moveItem(1);
         } else if (code === K.UP) {
-            if (S.itemIdx < S.cols) { S.zone = 'tabs'; focusZone(); }
-            else moveItem(-S.cols);
+            if (S.tab === 'live' && !isTouchMode() && S.view.length) {
+                if (S.itemIdx === 0) moveItem(S.view.length - 1);
+                else moveItem(-1);
+            } else if (S.itemIdx < S.cols) {
+                S.tabSettingsFocused = false;
+                S.zone = 'tabs';
+                focusZone();
+            } else {
+                moveItem(-S.cols);
+            }
         } else if (code === K.DOWN) {
+            if (S.tab === 'live' && !isTouchMode() && S.view.length) {
+                if (S.itemIdx >= S.view.length - 1) moveItem(-(S.view.length - 1));
+                else moveItem(1);
+                return true;
+            }
             if (S.tab !== 'live' && S.itemIdx >= S.view.length - 1 && loadMoreItems()) return true;
             moveItem(S.cols);
         }
@@ -1613,10 +1824,8 @@ var UI = (function () {
     function openCats() {
         if (S.tab === 'live') return;
         var list = app().cats(S.tab) || [];
-        /* «Все» возвращает к полному каталогу без категории, «Новые
-           поступления» — к свежим фильмам; дальше — категории провайдера. */
+        /* «Все» возвращает к полному каталогу без категории; дальше — категории провайдера. */
         var tiles = [
-            { id: '__new', name: T('cat.new') },
             { id: '__all', name: T('cat.all') }
         ];
         for (var i = 0; i < list.length; i++) tiles.push(list[i]);
@@ -1635,7 +1844,7 @@ var UI = (function () {
             (function (idx) {
                 var tile = el('div', 'cattile');
                 tile.appendChild(el('div', 'cattile-name', tiles[idx].name));
-                if (tiles[idx].id === '__new' || tiles[idx].id === '__all') {
+                if (tiles[idx].id === '__all') {
                     tile.classList.add('lead');
                 }
                 if ((ch && String(ch.id) === String(tiles[idx].id)) ||
@@ -1652,7 +1861,7 @@ var UI = (function () {
             })(j);
         }
         qs('#ov-cats').classList.remove('hidden');
-        S.catsIdx = sel >= 0 ? sel : 1;
+        S.catsIdx = sel >= 0 ? sel : 0;
         focusCatsTile();
     }
 
@@ -1677,7 +1886,7 @@ var UI = (function () {
         S.catsOpen = false;
         qs('#ov-cats').classList.add('hidden');
         if (!cat) { focusZone(); return; }
-        S.chosen[S.tab] = { id: cat.id, name: cat.name };
+        S.chosen[S.tab] = cat.id === '__all' ? null : { id: cat.id, name: cat.name };
         buildCatList(S.tab);
         S.catIdx = 0;
         for (var i = 0; i < S.cats.length; i++) {
@@ -2229,11 +2438,25 @@ var UI = (function () {
         qs('#ov-epg').classList.remove('hidden');
         var token = S.epgReq = (S.epgReq || 0) + 1;
         var deepDone = false;
+        function noGuideSlots() {
+            if (!archNow()) return [];
+            var out = [], step = 30 * 60000, now = Date.now();
+            var from = Math.max(S.epgArchiveFrom || (now - archDaysNow() * 86400000), now - days * 86400000);
+            from = Math.floor(from / step) * step;
+            var to = Math.ceil(now / step) * step;
+            for (var at = from; at < to; at += step) {
+                out.push({ start: at, stop: at + step, title: T('epg.noData'), desc: '', synthetic: true });
+            }
+            return out;
+        }
         function paintEpg(list, deep) {
             if (!S.epgOpen || token !== S.epgReq) return;
             if (deep) deepDone = true;
             else if (deepDone) return;
             var sliced = EPG.slice(list || [], Date.now() - days * 86400000, Date.now() + 3 * 86400000);
+            /* Если архив есть, но провайдер не дал EPG, создаём нейтральные
+               интервалы по 30 минут. Каждый такой интервал можно запускать. */
+            if (!sliced.length) sliced = noGuideSlots();
             /* лёгкий ответ не должен затирать уже показанный архив */
             if (!deep && S.epgList.length && sliced.length < S.epgList.length) return;
             S.epgList = sliced;
@@ -2260,6 +2483,7 @@ var UI = (function () {
         }, function () {
             clearTimeout(lightFallbackTimer);
             if (!S.epgOpen || token !== S.epgReq) return;
+            if (!S.epgList.length) S.epgList = noGuideSlots();
             if (!S.epgList.length) qs('#epg-sub').textContent = T('epg.unavailable');
             renderEpg();
         });
@@ -2270,6 +2494,7 @@ var UI = (function () {
                 if (!ok || !S.epgOpen || S.epgChannel !== channel) return;
                 var n = archDaysNow();
                 S.epgArchiveFrom = Date.now() - n * 86400000;
+                if (!S.epgList.length) S.epgList = noGuideSlots();
                 var h2 = qs('#epg-hint');
                 if (h2) h2.textContent = T('epg.hintArchive');
                 qs('#epg-sub').textContent = S.epgList.length
@@ -2398,10 +2623,14 @@ var UI = (function () {
         }
         if (!keepFocus) {
             var now = Date.now();
+            var matched = false;
+            var lastPast = -1;
             for (var i = 0; i < total; i++) {
                 var p = S.epgList[i];
-                if (p.start <= now && p.stop > now) { S.epgIdx = i; break; }
+                if (p.start <= now) lastPast = i;
+                if (p.start <= now && p.stop > now) { S.epgIdx = i; matched = true; break; }
             }
+            if (!matched && lastPast >= 0) S.epgIdx = lastPast;
         }
         S.epgIdx = Math.max(0, Math.min(S.epgIdx, total - 1));
         renderEpgWindow();
@@ -2685,7 +2914,7 @@ var UI = (function () {
                 fillMovieData(d);
             }, function () {});
         }
-        app().tmdbFor(series || item, 'movies').then(function (meta) {
+        app().tmdbFor(series || item, epTitle ? 'series' : 'movies').then(function (meta) {
             if (!meta || !S.movieOpen || S.movieItem !== item) return;
             var d2 = qs('#movie-desc');
             if (!d2.textContent && meta.plot) {
@@ -2970,6 +3199,14 @@ var UI = (function () {
         S.seekStep = 0;
         S.seekAt = 0;
         closeChannelList(true);
+        if (S.movieOpen) {
+            S.movieOpen = false;
+            qs('#ov-movie').classList.add('hidden');
+        }
+        if (S.detailOpen) {
+            S.detailOpen = false;
+            qs('#ov-detail').classList.add('hidden');
+        }
         S.pauseOpen = false;
         S.supportOpen = false;
         qs('#ov-support').classList.add('hidden');
@@ -2985,7 +3222,9 @@ var UI = (function () {
         qs('#p-elapsed').style.width = '0%';
 
         var logo = qs('#p-logo');
-        if (media && media.icon) {
+        if (media && (media.live || media.catchup)) {
+            setChannelLogo(logo, media.icon);
+        } else if (media && media.icon) {
             logo.style.display = '';
             logo.onerror = function () { this.style.display = 'none'; };
             logo.setAttribute('src', media.icon);
@@ -3132,7 +3371,8 @@ var UI = (function () {
         }
         var d = info.duration || 0;
         var p = info.position || 0;
-        qs('#p-elapsed').style.width = d > 0 ? (p / d * 100).toFixed(2) + '%' : '0%';
+        var pctVod = d > 0 ? Math.max(0, Math.min(100, p / d * 100)) : 0;
+        qs('#p-elapsed').style.width = d > 0 ? pctVod.toFixed(2) + '%' : '0%';
         qs('#p-time-cur').textContent = U.fmtTime(p);
         qs('#p-time-total').textContent = d > 0 ? U.fmtTime(d) : '';
         updateOsdLeft();
@@ -3556,6 +3796,11 @@ var UI = (function () {
             return true;
         }
         diagSecretBuf = '';
+        if (code === K.INFO) {
+            resetDiagSecret();
+            if (window.AZDiag && window.AZDiag.exportLogs) window.AZDiag.exportLogs();
+            return true;
+        }
         if (code === K.BACK || code === K.TOOLS || code === K.BLUE) { closeSettings(); return true; }
         if (code === K.UP) { focusSettings(S.settingsIdx - 1); return true; }
         if (code === K.DOWN) { focusSettings(S.settingsIdx + 1); return true; }
