@@ -953,6 +953,150 @@ function check(name, cond, extra) {
     W.U.request = origReqVod;
   }
 
+  // --- v1.6.2: Edem / iLookTV, скрытие провайдера в топбаре, часы и кружок соединения ---
+  {
+    check('в верхней панели полностью убран #profile-name (нет надписи M3U / провайдера)',
+      document.getElementById('profile-name') === null);
+    W.UI.setProfileName('M3U · Edem');
+    check('UI.setProfileName не рендерит название провайдера или M3U в топбар',
+      !/Edem|M3U/i.test(document.getElementById('topbar').textContent),
+      document.getElementById('topbar').textContent.trim());
+
+    // Кружок загрузки #stream-transition и карточка #player-info-card + часы #player-clock
+    W.U.storageSet('showClock', true);
+    W.UI.openSettings();
+    W.__azKey(10009);
+    W.UI.openPlayer('Первый HD', 'Новости', { live: true, icon: 'http://img.test/ch1.png' });
+    const trEl = document.getElementById('stream-transition');
+    const pcEl = document.getElementById('player-clock');
+    check('при открытии потока показывается кружок загрузки #stream-transition с 8 точками',
+      trEl && !trEl.classList.contains('hidden') && trEl.querySelectorAll('.connection-mark i').length === 8);
+    W.UI.streamWaiting(false);
+    await sleep(280);
+    check('после старта воспроизведения (streamWaiting(false)) кружок загрузки скрывается',
+      trEl.classList.contains('hidden'));
+    check('часы при просмотре #player-clock включены по умолчанию',
+      pcEl && !pcEl.classList.contains('hidden') && /^\d{2}:\d{2}$/.test(pcEl.textContent),
+      pcEl && pcEl.textContent);
+
+    // Карточка информации по кнопке INFO (457)
+    W.__azKey(457);
+    const infoCard = document.getElementById('player-info-card');
+    check('кнопка INFO в плеере открывает карточку #player-info-card с названием канала и передачей',
+      infoCard && !infoCard.classList.contains('hidden') &&
+      document.getElementById('player-info-title').textContent === 'Первый HD' &&
+      document.getElementById('player-info-desc').textContent === 'Новости');
+    W.UI.setPlayerNow('Вечерний фильм', Date.now() + 3600000, Date.now() - 600000);
+    check('setPlayerNow обновляет открытую карточку #player-info-card',
+      document.getElementById('player-info-desc').textContent === 'Вечерний фильм');
+    W.UI.closePlayer();
+    check('закрытие плеера скрывает карточку #player-info-card',
+      infoCard.classList.contains('hidden'));
+
+    // Переключатель «Часы при просмотре» в Настройках
+    W.UI.openSettings();
+    const clockRowIdx = W.UI.state.settingsRows.findIndex((r) => r.getAttribute('data-action') === 'clock');
+    check('в Настройках есть переключатель «Часы при просмотре» (action=clock)', clockRowIdx === 1, clockRowIdx);
+    W.UI.state.settingsRows[clockRowIdx].click();
+    check('клик по «Часы при просмотре» выключает часы (#player-clock.hidden)',
+      W.U.storageGet('showClock', true) === false && pcEl.classList.contains('hidden'));
+    W.UI.state.settingsRows[clockRowIdx].click();
+    check('повторный клик снова включает часы (#player-clock показан)',
+      W.U.storageGet('showClock', true) === true && !pcEl.classList.contains('hidden'));
+    W.__azKey(10009);
+
+    // Провайдер Edem / iLookTV: M3U + portal::[key:...]http://.../api/v1/
+    const edemPosts = [];
+    const origReqEdem = W.U.request;
+    W.U.request = (url, opts) => {
+      if (url.indexOf('http://edem.test/playlist.m3u8') === 0) {
+        return W.Promise.resolve('#EXTM3U url-tvg="http://epg.edem.test/epg.xml.gz" catchup="default" catchup-days="4"\n' +
+          '#EXTINF:0 tvg-id="ed1" group-title="Общие",Первый Edem\nhttp://s1.edem.test/iptv/KEY/101/index.m3u8\n');
+      }
+      if (url.indexOf('http://edem.test/api/v1') === 0) {
+        const parsed = JSON.parse(opts.body || '{}');
+        edemPosts.push(parsed);
+        if (!parsed.cmd) {
+          return W.Promise.resolve(W.JSON.parse(JSON.stringify({
+            items: [
+              { fid: 10, title: 'Фильмы', type: 'category', count: 10 },
+              { fid: 20, title: 'Сериалы', type: 'category', count: 2 }
+            ]
+          })));
+        }
+        if (parsed.cmd === 'flicks' && parsed.fid === 20 && !parsed.season_token) {
+          return W.Promise.resolve(W.JSON.parse(JSON.stringify({
+            count: 2,
+            items: [
+              {
+                fid: 501, title: 'Сериал Edem (request)', type: 'series',
+                request: { cmd: 'flicks', fid: 501, season_token: 'tok-501', key: 'ignored-key' }
+              },
+              {
+                fid: 502, title: 'Сериал Edem (inline)', type: 'series',
+                items: [
+                  { id: 9001, title: 'Серия 1. Начало', url: 'http://vod.edem.test/s502e1.mp4' },
+                  { id: 9002, title: 'Серия 2. Финал', url: 'http://vod.edem.test/s502e2.mp4' }
+                ]
+              }
+            ]
+          })));
+        }
+        if (parsed.cmd === 'flicks' && parsed.fid === 501 && parsed.season_token === 'tok-501') {
+          return W.Promise.resolve(W.JSON.parse(JSON.stringify({
+            data: {
+              items: [
+                { id: 7001, title: 'Серия 1. Пилот', url: 'http://vod.edem.test/s501e1.mp4' },
+                { id: 7002, title: 'Серия 2. Продолжение', url: 'http://vod.edem.test/s501e2.mp4' }
+              ]
+            }
+          })));
+        }
+      }
+      return W.Promise.reject(new Error('unexpected ' + url));
+    };
+
+    const edemProv = W.API.create({
+      kind: 'm3u',
+      playlists: [{ name: 'Edem', url: 'http://edem.test/playlist.m3u8' }],
+      vodKind: 'media24',
+      vodUrl: 'http://edem.test/api/v1/',
+      vodKey: 'edem-secret'
+    });
+    const edemLive = await edemProv.loadLive();
+    check('Edem M3U: канал разобран с архивом 4 дня из шапки #EXTM3U',
+      edemLive.items.length === 1 && edemLive.items[0].archive === 4, JSON.stringify(edemLive.items[0]));
+    await edemProv.loadSeries();
+    const edemCat = await edemProv.loadCat('series', '20', 0, 50);
+    check('Edem Media24: сериалы сохраняют request и inline seriesItems',
+      edemCat.items.length === 2 && edemCat.items[0].request.season_token === 'tok-501' &&
+      Array.isArray(edemCat.items[1].seriesItems) && edemCat.items[1].seriesItems.length === 2);
+
+    const sInfo1 = await edemProv.seriesInfo(edemCat.items[0]);
+    const reqPost = edemPosts[edemPosts.length - 1];
+    check('Edem seriesInfo(request): передаёт параметры item.request + подставляет ключ портала и читает data.items',
+      reqPost.season_token === 'tok-501' && reqPost.key === 'edem-secret' && reqPost.limit === 1000 &&
+      sInfo1.seasons[0].episodes.length === 2 && sInfo1.seasons[0].episodes[0].id === 'e7001',
+      JSON.stringify([reqPost, sInfo1.seasons[0].episodes]));
+
+    const postCountBeforeInline = edemPosts.length;
+    const sInfo2 = await edemProv.seriesInfo(edemCat.items[1]);
+    check('Edem seriesInfo(seriesItems): мгновенно отдаёт встроенные серии без лишнего сетевого запроса',
+      edemPosts.length === postCountBeforeInline && sInfo2.seasons[0].episodes.length === 2 &&
+      sInfo2.seasons[0].episodes[1].id === 'e9002');
+
+    let detailsRejectedCleanly = false;
+    try {
+      await edemProv.details(edemCat.items[0]);
+    } catch (errDet) {
+      detailsRejectedCleanly = !(errDet instanceof W.TypeError);
+    }
+    check('M3U.details при Media24 без метода details возвращает штатный reject (без TypeError)',
+      detailsRejectedCleanly);
+
+    W.U.request = origReqEdem;
+  }
+
   // --- выход ---
   W.App.exit();
   check('exit уходит в мост', calls.some((c) => c[0] === 'exit'));

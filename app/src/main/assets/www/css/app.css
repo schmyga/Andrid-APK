@@ -517,6 +517,37 @@ body.playing #app, html.playing #app { background: transparent; }
 
 /* ---------- player ---------- */
 #ov-player { background: transparent; pointer-events: none; z-index: 40; }
+.player-clock { position: absolute; top: 24px; left: 30px; padding: 8px 14px; border-radius: 8px;
+    background: rgba(7,10,18,.62); color: #fff; font-size: 30px; font-weight: 600;
+    font-variant-numeric: tabular-nums; text-shadow: 0 2px 5px #000; }
+.stream-transition { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    z-index: 2; background: transparent; }
+.connection-mark { position: absolute; left: 50%; top: 50%; width: 126px; height: 126px;
+    margin-left: -63px; margin-top: -63px; border-radius: 50%;
+    background: rgba(5,13,10,.72); box-shadow: 0 5px 24px rgba(0,0,0,.45); }
+.connection-mark span { position: absolute; left: 8px; right: 8px; top: 51px; height: 24px;
+    color: #dff7e9; font-size: 15px; line-height: 24px; font-weight: 600; text-align: center; white-space: nowrap; }
+.connection-mark i { position: absolute; left: 57px; top: 7px; width: 12px; height: 12px;
+    border-radius: 50%; background: #21d477; -webkit-transform-origin: 6px 56px; transform-origin: 6px 56px;
+    -webkit-animation: connection-dot 1s infinite ease-in-out; animation: connection-dot 1s infinite ease-in-out; }
+.connection-mark i:nth-child(2) { -webkit-transform: rotate(45deg); transform: rotate(45deg); -webkit-animation-delay: -.875s; animation-delay: -.875s; }
+.connection-mark i:nth-child(3) { -webkit-transform: rotate(90deg); transform: rotate(90deg); -webkit-animation-delay: -.75s; animation-delay: -.75s; }
+.connection-mark i:nth-child(4) { -webkit-transform: rotate(135deg); transform: rotate(135deg); -webkit-animation-delay: -.625s; animation-delay: -.625s; }
+.connection-mark i:nth-child(5) { -webkit-transform: rotate(180deg); transform: rotate(180deg); -webkit-animation-delay: -.5s; animation-delay: -.5s; }
+.connection-mark i:nth-child(6) { -webkit-transform: rotate(225deg); transform: rotate(225deg); -webkit-animation-delay: -.375s; animation-delay: -.375s; }
+.connection-mark i:nth-child(7) { -webkit-transform: rotate(270deg); transform: rotate(270deg); -webkit-animation-delay: -.25s; animation-delay: -.25s; }
+.connection-mark i:nth-child(8) { -webkit-transform: rotate(315deg); transform: rotate(315deg); -webkit-animation-delay: -.125s; animation-delay: -.125s; }
+@-webkit-keyframes connection-dot { 0%, 100% { opacity: .2; } 45% { opacity: 1; box-shadow: 0 0 10px #21d477; } }
+@keyframes connection-dot { 0%, 100% { opacity: .2; } 45% { opacity: 1; box-shadow: 0 0 10px #21d477; } }
+.player-info-card { position: absolute; z-index: 5; right: 38px; top: 50%; width: 500px; min-height: 230px;
+    margin-top: -145px; padding: 28px; display: flex; align-items: flex-start; border-radius: 16px;
+    background: rgba(10,13,18,.92); border: 1px solid rgba(255,255,255,.18);
+    box-shadow: 0 14px 50px rgba(0,0,0,.6); color: #f6f3ee; }
+.player-info-logo { width: 118px; height: 118px; flex: 0 0 118px; margin-right: 24px;
+    object-fit: contain; border-radius: 12px; background: rgba(255,255,255,.07); }
+.player-info-copy { flex: 1; min-width: 0; }
+.player-info-title { font-size: 29px; line-height: 35px; font-weight: 700; }
+.player-info-desc { margin-top: 16px; color: #d7d0c7; font-size: 21px; line-height: 29px; }
 .p-bottom {
     position: absolute; left: 0; bottom: 0; width: 100%; padding: 34px 60px 40px;
     background: linear-gradient(0deg, rgba(0,0,0,.9) 0%, rgba(0,0,0,.55) 55%, rgba(0,0,0,0) 100%);

@@ -896,6 +896,10 @@ var Player = (function () {
         var size = null;
         var hasVideo = false;
         if (st.mode === MODE_AV && st.av) {
+            /* AVPlay на Tizen кратковременно возвращает размер прошлого канала
+               после open; нативный ExoPlayer на Android сбрасывает его сразу. */
+            if (!(window.ANDROZON && window.ANDROZON.platform === 'android') &&
+                Date.now() - (st.startedAt || 0) < 1800) return null;
             try {
                 if (typeof st.av.getCurrentStreamInfo === 'function') {
                     st.videoProbe = true;

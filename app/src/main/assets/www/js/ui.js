@@ -41,7 +41,8 @@ var UI = (function () {
         movieOpen: false, movieItem: null, movieEpTitle: '', movieBtns: [], movieIdx: 0, moviePos: 0,
         failSplashTimer: null, failSplashOn: false,
         playerOpen: false, playerUi: false,
-        playerMedia: null, osdTimer: null, osdStop: 0, lastInfo: null,
+        playerMedia: null, osdTimer: null, osdStop: 0, lastInfo: null, transitionTimer: null,
+        playerInfoTimer: null,
         browseOver: false,
         supportOpen: false, blocked: false, blockedKind: '', deviceId: '',
         waitMode: 'activation',
@@ -370,6 +371,7 @@ var UI = (function () {
 
     function loading(msg) {
         qs('#loading-msg').textContent = msg || T('boot.starting');
+        qs('#ov-loading').style.zIndex = '78';
         qs('#ov-loading').classList.remove('hidden');
     }
 
@@ -3146,6 +3148,42 @@ var UI = (function () {
 
     function mediaLive() { return !!(S.playerMedia && S.playerMedia.live); }
 
+    function streamWaiting(on) {
+        var cover = qs('#stream-transition');
+        if (!cover) return;
+        if (S.transitionTimer) { clearTimeout(S.transitionTimer); S.transitionTimer = null; }
+        if (on) {
+            qs('#stream-transition-text').textContent = T('player.connecting');
+            cover.classList.remove('hidden');
+        } else {
+            /* Let the first decoded frame reach the screen before uncovering. */
+            S.transitionTimer = setTimeout(function () {
+                S.transitionTimer = null;
+                cover.classList.add('hidden');
+            }, 250);
+        }
+    }
+
+    function hidePlayerInfo() {
+        if (S.playerInfoTimer) { clearTimeout(S.playerInfoTimer); S.playerInfoTimer = null; }
+        var card = qs('#player-info-card');
+        if (card) card.classList.add('hidden');
+    }
+
+    function showPlayerInfo() {
+        if (!S.playerOpen) return;
+        hideOsd();
+        hidePlayerInfo();
+        var m = S.playerMedia || {};
+        qs('#player-info-title').textContent = qs('#p-name').textContent || '';
+        qs('#player-info-desc').textContent = qs('#p-sub').textContent || T('osd.noEpg');
+        var logo = qs('#player-info-logo');
+        if (m.icon) { logo.src = m.icon; logo.style.visibility = 'visible'; }
+        else logo.style.visibility = 'hidden';
+        qs('#player-info-card').classList.remove('hidden');
+        S.playerInfoTimer = setTimeout(hidePlayerInfo, 10000);
+    }
+
     function openPlayer(name, sub, media) {
         S.detailOpen = false;
         S.detailItem = null;
@@ -3155,6 +3193,7 @@ var UI = (function () {
         S.movieBtns = [];
         qs('#ov-detail').classList.add('hidden');
         qs('#ov-movie').classList.add('hidden');
+        hidePlayerInfo();
         S.playerOpen = true;
         S.playerUi = false;
         S.playerMedia = media || {};
@@ -3192,6 +3231,7 @@ var UI = (function () {
         /* класс live: панель в эфире без ручки перемотки (css/android.css) */
         qs('#ov-player').classList.toggle('live', !!(media && media.live));
         qs('#ov-player').classList.remove('hidden');
+        streamWaiting(true);
         qs('#scr-browse').classList.remove('show');
         qs('#ov-loading').classList.add('hidden');
         if (media && media.audio) radioStart(name);
@@ -3200,6 +3240,10 @@ var UI = (function () {
     }
 
     function closePlayer() {
+        hidePlayerInfo();
+        if (S.transitionTimer) { clearTimeout(S.transitionTimer); S.transitionTimer = null; }
+        var cover = qs('#stream-transition');
+        if (cover) cover.classList.add('hidden');
         S.playerOpen = false;
         S.playerUi = false;
         S.playerMedia = null;
@@ -3217,6 +3261,9 @@ var UI = (function () {
 
     function setPlayerSub(text) {
         qs('#p-sub').textContent = text || '';
+        if (!qs('#player-info-card').classList.contains('hidden')) {
+            qs('#player-info-desc').textContent = text || T('osd.noEpg');
+        }
     }
 
     function showOsd() {
@@ -3277,6 +3324,9 @@ var UI = (function () {
         m.now = title ? { title: title, stop: stopTs || 0, start: startTs || 0 } : null;
         if (title) qs('#p-sub').textContent = title;
         else if (m.live) qs('#p-sub').textContent = T('osd.noEpg');
+        if (!qs('#player-info-card').classList.contains('hidden')) {
+            qs('#player-info-desc').textContent = qs('#p-sub').textContent || T('osd.noEpg');
+        }
         updateOsdLeft();
         updatePlayerProgress(S.lastInfo || { live: !!m.live });
     }
@@ -3287,6 +3337,9 @@ var UI = (function () {
         var m = S.playerMedia || (S.playerMedia = {});
         m.now = null;
         qs('#p-sub').textContent = text || T('osd.noEpg');
+        if (!qs('#player-info-card').classList.contains('hidden')) {
+            qs('#player-info-desc').textContent = qs('#p-sub').textContent;
+        }
         updateOsdLeft();
         updatePlayerProgress(S.lastInfo || { live: !!m.live });
     }
@@ -3309,7 +3362,7 @@ var UI = (function () {
     function updatePlayerProgress(info) {
         if (!S.playerOpen) return;
         S.lastInfo = info || S.lastInfo || { live: mediaLive() };
-        if (S.playerUi && !qs('#p-res').textContent) updateOsdRes();
+        if (S.playerUi) updateOsdRes();
         if (mediaLive()) {
             var now = S.playerMedia && S.playerMedia.now;
             qs('#p-time-cur').textContent = U.fmtClock(Date.now());
@@ -3562,7 +3615,7 @@ var UI = (function () {
         }
         if (code === K.GREEN) { switchAudio(); return true; }
         if (code === K.YELLOW) { switchAspect(); return true; }
-        if (code === K.INFO) { showSupport(); return true; }
+        if (code === K.INFO) { showPlayerInfo(); return true; }
         if (code === K.PLAY || code === K.PAUSE || code === K.PLAYPAUSE ||
             code === K.GUIDE) {
             playerPlayKey();
@@ -3625,6 +3678,12 @@ var UI = (function () {
         if (diagMacTimer) { clearTimeout(diagMacTimer); diagMacTimer = null; }
     }
 
+    function syncPlayerClock() {
+        var pc = qs('#player-clock');
+        if (!pc) return;
+        pc.classList.toggle('hidden', U.storageGet('showClock', true) === false);
+    }
+
     function settingsItems() {
         var newer = app().hasUpdate ? app().hasUpdate() : false;
         var latest = app().updateVersion ? app().updateVersion() : '';
@@ -3633,6 +3692,7 @@ var UI = (function () {
         var st = actStatus();
         return [
             { k: T('settings.language'), v: window.I18N.name(), action: 'lang' },
+            { k: T('settings.clock'), v: U.storageGet('showClock', true) !== false ? T('settings.on') : T('settings.off'), action: 'clock' },
             {
                 k: S.macKind === 'mac' ? T('settings.mac') : 'ID',
                 v: S.mac || T('wait.macUnavailable'),
@@ -3711,6 +3771,13 @@ var UI = (function () {
         var item = items[S.settingsIdx];
         var act = item && item.action;
         if (act === 'lang') { app().setLang(window.I18N.cycle(1)); return; }
+        if (act === 'clock') {
+            U.storageSet('showClock', !(U.storageGet('showClock', true) !== false));
+            syncPlayerClock();
+            renderSettings();
+            focusSettings(S.settingsIdx);
+            return;
+        }
         if (act === 'mac') {
             if (diagMacTimer) clearTimeout(diagMacTimer);
             diagMacTaps++;
@@ -3763,6 +3830,7 @@ var UI = (function () {
             var item = settingsItems()[S.settingsIdx] || {};
             var dir = code === K.LEFT ? -1 : 1;
             if (item.action === 'lang') app().setLang(window.I18N.cycle(dir));
+            else if (item.action === 'clock') activateSettings();
             return true;
         }
         if (code === K.ENTER) { activateSettings(); return true; }
@@ -3916,14 +3984,20 @@ var UI = (function () {
 
         setInterval(function () {
             var d = new Date();
-            qs('#clock').textContent = U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes());
+            var clockText = U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes());
+            qs('#clock').textContent = clockText;
+            qs('#player-clock').textContent = clockText;
+            syncPlayerClock();
         }, 10000);
         var now = new Date();
-        qs('#clock').textContent = U.pad2(now.getHours()) + ':' + U.pad2(now.getMinutes());
+        var initialClock = U.pad2(now.getHours()) + ':' + U.pad2(now.getMinutes());
+        qs('#clock').textContent = initialClock;
+        qs('#player-clock').textContent = initialClock;
+        syncPlayerClock();
     }
 
     function setProfileName(name) {
-        qs('#profile-name').textContent = name || '';
+        /* Provider type/name is intentionally not shown in the top bar. */
     }
 
     return {
@@ -3946,6 +4020,7 @@ var UI = (function () {
         setWaitRetry: setWaitRetry,
         openPlayer: openPlayer,
         closePlayer: closePlayer,
+        streamWaiting: streamWaiting,
         osdShow: showOsd,
         updatePlayerProgress: updatePlayerProgress,
         setPlayerHint: setPlayerHint,
