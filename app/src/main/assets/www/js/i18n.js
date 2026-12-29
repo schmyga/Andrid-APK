@@ -184,6 +184,7 @@ var I18N = (function () {
             'series.episode': 'Серия',
 
             'player.movie': 'Фильм',
+            'player.connecting': 'Соединение',
             'player.episode': 'Серия',
             'player.paused': 'Пауза',
             'player.hintLive': 'OK — список каналов · ≡ / ▶ — архив · ▲▼ — канал · <span class="kdot k-green"></span> звук · <span class="kdot k-yellow"></span> формат · <span class="kdot k-blue"></span> настройки · BACK — выход',
@@ -191,6 +192,9 @@ var I18N = (function () {
 
             'settings.title': 'Настройки',
             'settings.language': 'Язык',
+            'settings.clock': 'Часы при просмотре',
+            'settings.on': 'Включены',
+            'settings.off': 'Выключены',
             'settings.mac': 'MAC устройства',
             'settings.refresh': 'Обновить каналы и медиатеку',
             'settings.refreshBtn': 'Обновить',
@@ -430,6 +434,7 @@ var I18N = (function () {
             'series.episode': 'Folge',
 
             'player.movie': 'Film',
+            'player.connecting': 'Verbindung',
             'player.episode': 'Folge',
             'player.paused': 'Pause',
             'player.hintLive': 'OK — Senderliste · ≡ / ▶ — Archiv · ▲▼ — Sender · <span class="kdot k-green"></span> Audio · <span class="kdot k-yellow"></span> Format · <span class="kdot k-blue"></span> Einstellungen · BACK — beenden',
@@ -437,6 +442,9 @@ var I18N = (function () {
 
             'settings.title': 'Einstellungen',
             'settings.language': 'Sprache',
+            'settings.clock': 'Uhr beim Fernsehen',
+            'settings.on': 'Ein',
+            'settings.off': 'Aus',
             'settings.mac': 'MAC des Geräts',
             'settings.refresh': 'Sender & Mediathek aktualisieren',
             'settings.refreshBtn': 'Aktualisieren',
@@ -674,6 +682,7 @@ var I18N = (function () {
             'series.episode': 'Episode',
 
             'player.movie': 'Movie',
+            'player.connecting': 'Connecting',
             'player.episode': 'Episode',
             'player.paused': 'Paused',
             'player.hintLive': 'OK — channel list · ≡ / ▶ — archive · ▲▼ — channel · <span class="kdot k-green"></span> audio · <span class="kdot k-yellow"></span> aspect · <span class="kdot k-blue"></span> settings · BACK — exit',
@@ -681,6 +690,9 @@ var I18N = (function () {
 
             'settings.title': 'Settings',
             'settings.language': 'Language',
+            'settings.clock': 'Clock while watching',
+            'settings.on': 'On',
+            'settings.off': 'Off',
             'settings.mac': 'Device MAC',
             'settings.refresh': 'Refresh channels & library',
             'settings.refreshBtn': 'Refresh',

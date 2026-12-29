@@ -113,9 +113,19 @@ var App = (function () {
         return U.hash([p.kind, p.host, p.user, urls.join(','), p.vodKind, p.vodUrl, p.vodKey].join('|'));
     }
 
+    function providerIdentity(p) {
+        if (!p) return '';
+        if (p.provider) return String(p.provider).toLowerCase();
+        var vod = String(p.vodUrl || '').toLowerCase();
+        if (/media24\.cc|\/json\/c/.test(vod)) return 'sharavoz';
+        if (/\/api\/v1\/?$/.test(vod)) return 'edem';
+        if (p.kind === 'xtream') return 'xtream:' + String(p.host || '').toLowerCase();
+        return 'm3u:' + U.hash(vod || String(p.liveUrl || ''));
+    }
+
     function profileKey(p) {
         if (!p) return '';
-        return [p.kind, p.host, p.user, p.pass, JSON.stringify(p.playlists || []),
+        return [p.kind, p.provider, p.host, p.user, p.pass, JSON.stringify(p.playlists || []),
             p.vodKind, p.vodUrl, p.vodUser, p.vodPass, p.vodKey, p.vodAuth,
             p.epgUrl, p.catchupTemplate, p.posterBase].join('|');
     }
@@ -163,6 +173,7 @@ var App = (function () {
             posterBase: trim(p.posterBase || ''),
             deviceMac: normMacValue((device && (device.macAddress || device.mac)) || p.deviceMac || p.mac || ''),
             name: trim((device && device.name) || p.name || ''),
+            provider: trim(p.provider || ''),
             portal: window.ANDROZON.portal
         };
         if (!prof.liveUrl && prof.playlists.length) prof.liveUrl = prof.playlists[0].url;
@@ -390,6 +401,16 @@ var App = (function () {
         if (UI.isPauseOpen && UI.isPauseOpen()) UI.hidePause();
         var changed = profileKey(prof) !== profileKey(state.profile);
         if (changed) {
+            var oldProvider = providerIdentity(state.profile);
+            var newProvider = providerIdentity(prof);
+            if (state.profile && oldProvider !== newProvider) {
+                /* IDs are provider-local and often collide. Keeping snapshots
+                   from the previous source shows foreign films/channels that
+                   can no longer play, so a provider switch starts clean. */
+                state.favs = {};
+                U.storageSet('favs', {});
+                if (U.log) U.log('I', 'config', 'favorites cleared · provider changed');
+            }
             if (U.log) U.log('I', 'config', 'profile changed · ' + (prof.kind || 'unknown'));
             vodSeenReset();
             archMapReset();
@@ -431,10 +452,14 @@ var App = (function () {
                 UI.reload();
                 if (UI.state.screen === 'settings') UI.applyLang();
             } else {
-                warmStart();
-                bootReady(function () {
-                    UI.loadingStop();
-                    UI.bootFinish(function () { enterBrowse(); });
+                /* Первый запуск или новый профиль на заставке: держим экран
+                   загрузки, пока придут программа передач, иконки и медиатека,
+                   чтобы каналы не появлялись «голыми». */
+                warmStart().then(function () {
+                    bootReady(function () {
+                        UI.loadingStop();
+                        UI.bootFinish(function () { enterBrowse(); });
+                    });
                 });
             }
         }, function () {
@@ -776,7 +801,9 @@ var App = (function () {
                     name: String(list[n].name || '')
                 });
                 function requestMulti(warmAttempt, networkAttempt) {
-                    var timeout = list.length > 1500 ? 15000 : 10000;
+                    /* Большой EPG-файл при холодном старте на сервере качается и
+                       индексируется целиком прямо внутри первого /v1/multi. */
+                    var timeout = list.length > 1500 ? 60000 : 30000;
                     return U.request(api + '/v1/multi', {
                         method: 'POST', type: 'json', timeout: timeout,
                         headers: { 'Content-Type': 'application/json' },
@@ -894,13 +921,14 @@ var App = (function () {
             ensureTab('live').then(function () {
                 state.status = 'ok';
                 state.loadedAt = Date.now();
-                /* Список открывается сразу; локальный снимок применяется
-                   синхронно, а единый компактный запрос обновляет его в фоне. */
-                warmStart();
-                bootReady(function () {
-                    UI.bootFinish(function () {
-                        enterBrowse();
-                        startPolling();
+                /* Локальный кэш EPG читается синхронно, но если его ещё нет,
+                   держим полосу загрузки до прихода программы передач. */
+                warmStart().then(function () {
+                    bootReady(function () {
+                        UI.bootFinish(function () {
+                            enterBrowse();
+                            startPolling();
+                        });
                     });
                 });
             }, function () {
@@ -2672,6 +2700,7 @@ var App = (function () {
     }
 
     function onTick(info) {
+        if (window.UI && UI.streamWaiting) UI.streamWaiting(false);
         if (isCatchupPlaying()) {
             var cp = catchupProgress();
             if (cp) {
@@ -2723,6 +2752,7 @@ var App = (function () {
         function open(url) {
             if (token !== state.playToken) return;
             if (U.log) U.log('I', opts.live ? 'live' : 'player', 'open ' + U.safeUrl(url));
+            if (window.UI && UI.streamWaiting) UI.streamWaiting(true);
             window.Player.play(url, {
                 live: opts.live,
                 startAt: opts.startAt || 0,
@@ -2736,6 +2766,10 @@ var App = (function () {
                     if (token !== state.playToken) return;
                     if (msg) lastMsg = msg;
                     if (U.log) U.log('E', opts.live ? 'live' : 'player', String(msg || 'playback error'));
+                    /* Catch-up servers sometimes close a valid short HLS chunk
+                       as an error. Continue from its real edge instead of
+                       cycling through unrelated URL syntaxes. */
+                    if (typeof opts.onInterrupt === 'function' && opts.onInterrupt()) return;
                     attempt();
                 }
             }).then(function () {
@@ -2744,6 +2778,7 @@ var App = (function () {
                     if (U.log) U.log('I', opts.live ? 'live' : 'player', 'opened');
                     state.failCount = 0;
                     state.failAt = 0;
+                    if (typeof opts.onOpened === 'function') opts.onOpened();
                 }
             }, function (err) {
                 if (token !== state.playToken) return;
@@ -3171,7 +3206,16 @@ var App = (function () {
         if (changed) UI.setPlayerNow(prog.title, prog.stop, prog.start);
         playVariants(links, {
             live: false,
-            onEnd: continueCatchup,
+            onOpened: function () { ctx.chunkOpenedAt = Date.now(); },
+            onEnd: function () { continueCatchup(false); },
+            onInterrupt: function () {
+                /* An immediate failure means this URL form is unsupported and
+                   must fall through to the next variant. A chunk that played
+                   for several seconds is valid; resume at its measured edge. */
+                if (!ctx.chunkOpenedAt || Date.now() - ctx.chunkOpenedAt < 5000) return false;
+                continueCatchup(true);
+                return true;
+            },
             onFail: function () {
                 if (U.log) U.log('E', 'archive', 'all stream variants failed');
                 catchupBackLive(channel, ctx, 'stream failure');
@@ -3235,7 +3279,7 @@ var App = (function () {
        отдал архив куском до момента запроса, докручиваем остаток передачи
        с места обрыва. Список передач берём из уже открытого гида, поэтому
        на склейке нет ни одного сетевого запроса. */
-    function continueCatchup() {
+    function continueCatchup(interrupted) {
         var ctx = state.catchupCtx;
         if (!ctx || !ctx.now || state.now !== ctx.now) { stopPlayer(); return; }
         var ch = ctx.channel;
@@ -3249,8 +3293,11 @@ var App = (function () {
            диапазон. Для растущего архива это надёжнее native position: Tizen
            иногда возвращает сегментную базу и после вычитания получается ноль,
            из-за чего продолжение ошибочно открывалось снова с начала передачи. */
-        var measuredEdge = (ctx.startAbs || prog.start) + played;
-        var edge = ctx.requestStop && ctx.requestStop > measuredEdge
+        var wallPlayed = ctx.chunkOpenedAt ? Math.max(0, Date.now() - ctx.chunkOpenedAt) : 0;
+        var measuredEdge = (ctx.startAbs || prog.start) + Math.max(played, wallPlayed);
+        /* A clean completion represents the requested range. On a server-side
+           chunk interruption only advance by actually played/wall time. */
+        var edge = !interrupted && ctx.requestStop && ctx.requestStop > measuredEdge
             ? ctx.requestStop : measuredEdge;
         var nowTs = Date.now();
 

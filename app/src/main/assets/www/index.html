@@ -64,7 +64,6 @@
         <button class="tab" data-tab="series">Сериалы</button>
       </nav>
       <div class="topright">
-        <span id="profile-name" class="muted"></span>
         <span id="clock" class="clock">--:--</span>
       </div>
     </header>
@@ -154,6 +153,20 @@
   </div>
 
   <div id="ov-player" class="overlay hidden transparent">
+    <div id="stream-transition" class="stream-transition hidden">
+      <div class="connection-mark">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        <span id="stream-transition-text">Соединение</span>
+      </div>
+    </div>
+    <div id="player-clock" class="player-clock hidden">--:--</div>
+    <div id="player-info-card" class="player-info-card hidden">
+      <img id="player-info-logo" class="player-info-logo" alt="">
+      <div class="player-info-copy">
+        <div id="player-info-title" class="player-info-title"></div>
+        <div id="player-info-desc" class="player-info-desc"></div>
+      </div>
+    </div>
     <div id="radio-stage" class="radio-stage hidden">
       <div class="radio-glow"></div>
       <div class="radio-3d-wrap"><span id="radio-text" class="radio-3d"></span></div>
